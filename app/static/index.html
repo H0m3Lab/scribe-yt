@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scribe-YT</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div class="nav"><a href="history.html">History</a> · <button class="link" id="signout">Sign out</button></div>
+  <h1>Scribe-YT</h1>
+  <p class="sub">Paste a YouTube link. The full transcript, with timestamps, lands in your MyDrive.</p>
+
+  <div class="status"><span><span class="dot" id="wdot"></span><span id="wtxt">GPU PC</span></span>
+    <span>Transcripts are saved to MyDrive \ Scribe-YT</span></div>
+
+  <div class="card">
+    <form id="f" novalidate>
+      <input type="url" id="url" placeholder="https://www.youtube.com/watch?v=…" required autocomplete="off"
+             aria-label="YouTube link" aria-describedby="msg">
+      <select id="lang" title="Language of the video" aria-label="Language of the video">
+        <option value="auto">Language: detect</option>
+        <option value="en">English</option><option value="es">Spanish</option><option value="pt">Portuguese</option>
+        <option value="fr">French</option><option value="de">German</option><option value="ko">Korean</option>
+        <option value="zh">Chinese</option><option value="tl">Tagalog</option>
+      </select>
+      <div class="times">
+        <label for="start">Start <input id="start" autocomplete="off" spellcheck="false" placeholder="beginning"
+               aria-describedby="timehint msg"></label>
+        <label for="end">End <input id="end" autocomplete="off" spellcheck="false" placeholder="end"
+               aria-describedby="timehint msg"></label>
+        <span class="hint" id="timehint">Optional, for part of a video: 90, 1:30 or 1:02:30. Empty = whole video.</span>
+      </div>
+      <fieldset class="quality">
+        <legend>Quality</legend>
+        <label><input type="radio" name="profile" value="standard" checked aria-describedby="qstd"> Standard</label>
+        <span class="hint" id="qstd">One pass, about a minute per hour of video.</span>
+        <label><input type="radio" name="profile" value="careful" aria-describedby="qcar"> Careful</label>
+        <span class="hint" id="qcar">A second model checks the first and every place they differ is marked [?] and listed
+          at the top. About 5 minutes per hour; the first time downloads ~3 GB. Words are never swapped.</span>
+        <label class="extras"><input type="checkbox" id="extras" aria-describedby="xhint"> Extra files</label>
+        <span class="hint" id="xhint">Also save .json (every word with its time and score), .srt and .vtt subtitles.</span>
+      </fieldset>
+      <button class="primary" id="go">Transcribe</button>
+    </form>
+    <p id="msg" role="alert"></p>
+    <p class="hint">One video at a time; a link from a playlist works (only that video is used). The GPU PC listens to
+      the audio and writes down what was said, word for word; nothing is summarized or corrected.</p>
+  </div>
+
+  <div id="notes" aria-live="polite"></div>
+  <div id="jobs"></div>
+  <footer id="foot"></footer>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ACTIVE = ["queued","prep","ready","working"];
+const BS = String.fromCharCode(92);
+const mdPath = p => ["MyDrive", ...p.split("/")].join(" " + BS + " ");
+// the same time rule as the server (parse_time): 90, 1:30 or 1:02:30; minutes and seconds up to 59
+function parseTime(t) {
+  t = t.trim(); if (!t) return null;
+  if (!/^\d{1,6}(:\d{1,6}){0,2}$/.test(t)) throw new Error(`"${t.slice(0, 20)}" is not a time. Write 90, 1:30 or 1:02:30.`);
+  const p = t.split(":").map(Number);
+  if (p.length > 1 && (p[p.length - 1] >= 60 || (p.length === 3 && p[1] >= 60))) throw new Error(`"${t}": after a colon, minutes and seconds go up to 59.`);
+  return p.reduce((a, x) => a * 60 + x, 0);
+}
+const clock = s => { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + ":" + String(x).padStart(2, "0"); };
+const part = j => j.start == null && j.end == null ? "" :
+  `Section ${j.start != null ? clock(j.start) : "start"}–${j.end != null ? clock(j.end) : "end"}`;
+const len = s => !s ? "" : s >= 3600 ? `${Math.floor(s/3600)} h ${Math.round(s%3600/60)} min` : `${Math.round(s/60)} min`;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Scribe-YT": "1"}});
+  if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }  // session ended: sign in again
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
+  return body;
+}
+// Sign out ends the session in every browser, then shows the sign-in page.
+document.querySelector("#signout").onclick = async () => {
+  await fetch("api/logout", {method: "POST", headers: {"X-Scribe-YT": "1"}}).catch(() => {});
+  location.href = "login";
+};
+
+function render(list) {
+  if (!list.length) { $("#jobs").innerHTML = '<div class="card empty">Nothing running. Paste a link above.</div>'; return; }
+  $("#jobs").innerHTML = list.map(j => {
+    const meta = [j.channel, len(j.duration), part(j), j.source, j.profile === "careful" ? "Careful" : "",
+                  j.device === "cpu" ? "processor (slow)" : j.device === "gpu" ? "GPU" : ""]
+      .filter(Boolean).map(esc).join(" · ");
+    const p = Number(j.percent); j.percent = Number.isFinite(p) && j.percent !== null ? Math.max(0, Math.min(100, Math.round(p))) : null;
+    const pct = j.percent != null ? `<i class="pct" style="width:${Math.max(2, j.percent)}%"></i>` : "<i></i>";
+    return `<div class="card job">
+      <div class="row">
+        <div><h3>${esc(j.title)}</h3><div class="meta">${meta}</div></div>
+        ${["queued","ready"].includes(j.status) ? `<button class="del" data-id="${esc(j.id)}" aria-label="Cancel: ${esc(j.title)}">Cancel</button>` : ""}
+      </div>
+      <div class="stage">${esc(j.stage)}${j.percent != null ? ` · ${j.percent}%` : ""}</div>
+      <div class="bar" role="progressbar" aria-label="Progress: ${esc(j.title)}" ${j.percent != null ? `aria-valuenow="${j.percent}" aria-valuemin="0" aria-valuemax="100"` : ""}>${pct}</div>
+    </div>`;
+  }).join("");
+}
+
+// Videos seen running in this tab: when one finishes, say where it went (or that it failed) and drop it.
+const watching = new Set();
+function note(text, cls) {   // text goes in as HTML: every caller passes esc()-escaped values
+  const d = document.createElement("div"); d.className = "note " + cls; d.innerHTML = text;
+  $("#notes").prepend(d); setTimeout(() => d.remove(), 60000);
+}
+
+let lastKey = "";
+async function refresh() {
+  if (document.hidden) return;   // no polling while the tab is in the background
+  try {
+    const all = await api("api/jobs");
+    const active = all.filter(j => ACTIVE.includes(j.status));
+    for (const j of all) {
+      if (!watching.has(j.id) || ACTIVE.includes(j.status)) continue;
+      watching.delete(j.id);
+      if (j.status === "done") note(`Saved: ${esc(mdPath(j.saved || j.title))}${j.note ? ` (${esc(j.note)})` : ""}`, "ok");
+      else if (j.status === "failed") note(`Failed: ${esc(j.title)}: ${esc(j.error)} · <a href="history.html">History</a>`, "bad");
+    }
+    active.forEach(j => watching.add(j.id));
+    const key = JSON.stringify(active.map(j => [j.id, j.status, j.stage, j.title, j.device, j.percent, j.start, j.end]));
+    if (key !== lastKey) { lastKey = key; render(active); }
+    if ($("#msg").textContent.startsWith("Cannot reach")) $("#msg").textContent = "";   // back again
+  } catch (e) { $("#msg").textContent = "Cannot reach Scribe-YT: " + e.message; }
+}
+
+// Quick check in the browser (the server checks again and has the final say).
+const YT = /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com\/(watch\?|shorts\/|live\/|embed\/)|youtu\.be\/)/i;
+function bad(text, field = "#url") { $("#msg").textContent = text; $(field).setAttribute("aria-invalid", "true"); $(field).focus(); }
+
+$("#f").onsubmit = async e => {
+  e.preventDefault(); $("#msg").textContent = "";
+  ["#url", "#start", "#end"].forEach(f => $(f).removeAttribute("aria-invalid"));
+  const url = $("#url").value.trim();
+  if (!url) return bad("Paste a YouTube link first.");
+  if (!YT.test(url)) return bad(/list=/.test(url) ? "That's a playlist link. Open one video and paste its link." : "That isn't a YouTube video link (youtube.com/watch?v=…, youtu.be/…, /shorts/ or /live/).");
+  let s, en;
+  try { s = parseTime($("#start").value); } catch (err) { return bad(err.message, "#start"); }
+  try { en = parseTime($("#end").value); } catch (err) { return bad(err.message, "#end"); }
+  if (en !== null && en <= (s ?? 0)) return bad(s ? "End must be after Start." : "End must be after the start of the video.", "#end");
+  $("#go").disabled = true;
+  try {
+    const j = await api("api/jobs", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({url, language:$("#lang").value, start:$("#start").value.trim(), end:$("#end").value.trim(),
+                           profile: document.querySelector('input[name="profile"]:checked').value, extras: $("#extras").checked})});
+    watching.add(j.id); $("#url").value = ""; $("#start").value = ""; $("#end").value = ""; refresh();
+  } catch (err) { bad(err.message, /\bEnd\b/.test(err.message) ? "#end" : /\bStart\b|time/.test(err.message) ? "#start" : "#url"); }
+  finally { $("#go").disabled = false; }
+};
+
+// a field marked wrong is unmarked as soon as it is changed
+["#url", "#start", "#end"].forEach(f => $(f).addEventListener("input", () => $(f).removeAttribute("aria-invalid")));
+
+$("#jobs").onclick = async e => {
+  const id = e.target.dataset?.id; if (!id) return;
+  try { watching.delete(id); await api(`api/jobs/${id}`, {method:"DELETE"}); refresh(); } catch (err) { $("#msg").textContent = err.message; }
+};
+
+async function status() {
+  if (document.hidden) return;
+  try {
+    const s = await api("api/status");
+    $("#foot").textContent = `Scribe-YT ${s.version}`;
+    $("#wdot").className = "dot" + (s.worker.online ? " on" : "");
+    $("#wtxt").textContent = `${s.worker.name}: ` + (s.worker.outdated ? "needs updating (videos wait until its Scribe-YT worker is updated)"
+      : s.worker.online ? "ready" : "offline (videos wait until it is on)");
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { status(); refresh(); } });
+status(); setInterval(status, 10000);
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

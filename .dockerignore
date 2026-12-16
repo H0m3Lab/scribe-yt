@@ -1,0 +1,8 @@
+.git
+worker/*
+!worker/transcript.py
+deploy
+data
+models
+tests
+*.md

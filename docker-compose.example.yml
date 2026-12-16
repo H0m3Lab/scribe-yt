@@ -1,0 +1,18 @@
+# Scribe-YT on the main server. Secrets in .env (SCRIBE_YT_WORKER_TOKEN), never in git.
+services:
+  scribe-yt:
+    build: .
+    image: scribe-yt:0.3.0
+    container_name: scribe-yt
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SCRIBE_YT_WORKER_NAME: GPU PC
+      SCRIBE_YT_ALLOWED_HOSTS: scribe.example.org   # names you open the page under (IPs + localhost always work)
+      # SCRIBE_YT_TRUSTED_PROXIES: 192.0.2.10   # only behind an https reverse proxy: its address (see README)
+    volumes:
+      - ./data:/data
+    networks: [apps]
+networks:
+  apps:
+    external: true

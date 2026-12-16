@@ -1,0 +1,6 @@
+# What the server needs. requirements.txt is made from this file: every package at one exact version with its
+# checksums. How to update (e.g. a newer yt-dlp when YouTube changes): README, "Updating the pinned versions".
+fastapi
+uvicorn[standard]
+python-multipart
+yt-dlp[default]

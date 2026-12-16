@@ -1,0 +1,22 @@
+{
+  "name": "Scribe-YT",
+  "slug": "scribe-yt",
+  "tagline": "Paste a YouTube link, get the full transcript with timestamps in your synced folder.",
+  "description": "A small self-hosted web app that turns a YouTube video into a timestamped text transcript. It transcribes the audio word for word with faster-whisper on a GPU worker PC (optionally checked by a second model, with uncertain places marked), and saves the file into a folder your sync app (OneDrive, Nextcloud, MyDrive...) already watches. The server runs in Docker; the worker is a Windows PC with an NVIDIA GPU that only makes outgoing connections.",
+  "status": "early",
+  "features": [
+    "Paste a YouTube link, get a .txt transcript with [h:mm:ss] paragraphs",
+    "GPU speech-to-text, word for word (about a minute per hour of video)",
+    "Careful mode: a second model checks the first and uncertain places are marked, never reworded",
+    "Optional .json (word times and scores), .srt and .vtt",
+    "Processor fallback when the graphics card is busy",
+    "Videos wait in line while the worker PC is off",
+    "History page with re-run"
+  ],
+  "stack": ["Python", "FastAPI", "yt-dlp", "faster-whisper", "Docker", "Windows"],
+  "repository": "https://github.com/H0m3Lab/scribe-yt",
+  "documentation": "https://github.com/H0m3Lab/scribe-yt#readme",
+  "changelog": "https://github.com/H0m3Lab/scribe-yt/blob/main/CHANGELOG.md",
+  "license": "MIT",
+  "screenshots": []
+}

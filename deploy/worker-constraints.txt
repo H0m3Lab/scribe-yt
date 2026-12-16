@@ -1,0 +1,36 @@
+# Exact versions for the worker PC (Windows, Python 3.12, NVIDIA driver with CUDA 12), used by setup-env.ps1 as
+# "pip install -c". The CUDA libraries (cuBLAS, cuDNN) come as pip packages, so nothing else needs installing.
+# av stays below 17: faster-whisper 1.2.1 calls av.open(metadata_errors=...), which av 17+ removed.
+# Change versions together and transcribe one video before you commit.
+anyio==4.16.0
+av==16.1.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+colorama==0.4.6
+ctranslate2==4.9.3
+faster-whisper==1.2.1
+filelock==4.6.1
+flatbuffers==26.12.11
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.2
+httpcore2==2.18.1
+httpx2==2.18.1
+huggingface_hub==2.7.0
+idna==3.22
+numpy==2.5.5
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cuda-nvrtc-cu12==12.9.86
+nvidia-cudnn-cu12==9.29.0.40
+onnxruntime==1.32.0
+packaging==26.4
+pip==26.3
+protobuf==7.37.0
+PyYAML==6.0.5
+requests==2.34.2
+tokenizers==0.23.3
+tqdm==4.70.1
+truststore==0.10.5
+typing_extensions==4.16.0
+urllib3==2.8.1
