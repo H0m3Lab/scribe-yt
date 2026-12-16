@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-16
+
+### Added
+- App logo: browser tab icon, iPhone home-screen icon, and the logo beside the name on the main and sign-in pages.
+
 ## [0.3.0] - 2026-12-16
 
 Transcription quality, measured first: 12 settings x 6 real clips scored against human captions (`bench/`).

@@ -70,3 +70,5 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .quality input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .quality .hint{margin:0}
 @media (max-width:560px){.quality{grid-template-columns:1fr}.quality .hint{margin:-6px 0 6px 26px}}
+
+h1 .logo { display: inline-block; vertical-align: -8px; margin-right: 12px; border-radius: 9px; }

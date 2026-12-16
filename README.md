@@ -1,3 +1,5 @@
+<p align="center"><img src="app/static/logo.svg" alt="Scribe-YT logo" width="120"></p>
+
 # Scribe-YT
 
 Paste a YouTube link and get the **full transcript with timestamps** as a text file, saved into a folder your

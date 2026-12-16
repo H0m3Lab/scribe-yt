@@ -37,6 +37,7 @@ jobs:
           python tests/test_worker.py
           python tests/test_audit.py
           python tests/test_quality.py
+          python tests/test_logo.py
 
   docker:
     name: Docker build

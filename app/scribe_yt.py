@@ -45,7 +45,7 @@ except ImportError:      # in the repository: one copy, shared with the worker
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "worker"))
     import transcript
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SCRIBE_YT_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -678,7 +678,8 @@ def scheme(request: Request) -> str:
 
 
 def is_public(path: str) -> bool:
-    return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css") \
+    return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css",
+                    "/logo.svg", "/apple-touch-icon.png") \
         or path.startswith("/fonts/")
 
 
