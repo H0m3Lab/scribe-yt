@@ -2,7 +2,7 @@
 services:
   scribe-yt:
     build: .
-    image: scribe-yt:0.3.0
+    image: scribe-yt:0.4.0
     container_name: scribe-yt
     restart: unless-stopped
     env_file: .env

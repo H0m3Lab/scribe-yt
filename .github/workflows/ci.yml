@@ -38,6 +38,8 @@ jobs:
           python tests/test_audit.py
           python tests/test_quality.py
           python tests/test_logo.py
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg   # real files in the upload tests
+          python tests/test_upload.py
 
   docker:
     name: Docker build

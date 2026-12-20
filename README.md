@@ -2,7 +2,7 @@
 
 # Scribe-YT
 
-Paste a YouTube link and get the **full transcript with timestamps** as a text file, saved into a folder your
+Paste a YouTube link, or upload a video or audio file, and get the **full transcript with timestamps** as a text file, saved into a folder your
 sync app already watches (OneDrive, Nextcloud, Syncthing...), so it shows up on your other PCs by itself.
 Good for talks, lectures, sermons and interviews you want to search, quote, print or study.
 
@@ -64,6 +64,13 @@ the file stay the video's own times, the header gets a `Section:` line, and the 
 from the whole video or another section. The whole audio is still downloaded (then cut), so a short part of a very
 long video is not faster to download. `SCRIBE_YT_MAX_HOURS` limits the part, not the video.
 
+**Uploading a file** (an Instagram reel you saved, a phone recording): choose it on the main page, or drop it there on a PC,
+and give it a title. Instagram links themselves don't work: Instagram refuses downloads without a login. Keep the page
+open and the phone's screen on until the upload is finished. MP4, MOV, WebM, MKV, AVI, MP3, M4A, WAV, OGG, FLAC, AAC and
+AMR, up to `SCRIBE_YT_MAX_UPLOAD_MB`; a reverse proxy in front may have its own, lower limit. The server deletes the file as
+soon as its audio is ready, so there is no Run again. The transcript has no Channel, Uploaded or Link line (those lines
+are always optional), and the id in its name is made from the file's content (`u` + 10 characters).
+
 The main page shows the videos in progress (with a percent); when one finishes it tells you where it was saved.
 The History page lists every video with its link, result and time taken, with **Run again** and **Remove**
 (removing never touches the saved file).
@@ -104,7 +111,7 @@ Microsoft Visual C++ Redistributable (x64). No CUDA install: the CUDA libraries 
    account, SYSTEM and Administrators. The account may write only to `work\`, `models\` and `worker.log` (and the
    save folder, which is its own).
 
-**Update the worker before the server.** A 0.3.0 server gives jobs only to a 0.3.0 worker (an older one gets none,
+**Update the worker before the server.** Uploaded files need a 0.4.0 worker; YouTube links also work with a 0.3.x one. A 0.3.0 server gives jobs only to a 0.3.0 worker (an older one gets none,
 and the page says it needs updating); a 0.3.0 worker also works with an older server (Standard only). The first
 Careful video downloads large-v3 (~3 GB) on the worker. Prepared audio waits on the server as FLAC (about 50 MB per
 hour of video) until the worker has saved the transcript.
@@ -121,6 +128,7 @@ only Scribe-YT's own Python processes). The model (1.6 GB, a fixed revision) dow
 | SCRIBE_YT_WORKER_NAME | the GPU PC | SCRIBE_YT_SAVE_DIR | C:\MyDrive\Scribe-YT |
 | SCRIBE_YT_MAX_HOURS | 6 | SCRIBE_YT_MODEL | large-v3-turbo |
 | SCRIBE_YT_MAX_AUDIO_MB | 2000 | SCRIBE_YT_MODEL_REVISION | (tested commit) |
+| SCRIBE_YT_MAX_UPLOAD_MB | 2000 (one uploaded file) | | |
 | SCRIBE_YT_PREP_TIMEOUT | 3600 (one download, seconds) | SCRIBE_YT_CHECK_MODEL | large-v3 (Careful) |
 | SCRIBE_YT_USE_CAPTIONS | 0 (1 = creator captions when they fit) | SCRIBE_YT_CHECK_REVISION | (tested commit) |
 | | | SCRIBE_YT_CHECK_MIN_FREE_MB | 5500 (else the check pass is skipped) |

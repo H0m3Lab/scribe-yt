@@ -60,8 +60,8 @@ MAX_CAPTION_BYTES = 20 << 20  # captions are read into memory whole
 MAX_EXISTING_BYTES = 50 << 20
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 # protocol 2 = knows sections (start/end); 3 = profiles, extra files, word times (0.3.0): the server gives jobs
-# only to workers that know what they ask for
-H = {"X-Worker-Token": TOKEN, "X-Worker-Device": socket.gethostname(), "X-Worker-Protocol": "3"}
+# only to workers that know what they ask for; 4 = uploaded files, which have no link (0.4.0)
+H = {"X-Worker-Token": TOKEN, "X-Worker-Device": socket.gethostname(), "X-Worker-Protocol": "4"}
 
 
 def log(msg: str) -> None:
@@ -182,14 +182,17 @@ def same_key(text: str) -> str:
     return kind + "\n" + sec + "\n" + quality.strip_marks(text[m.start():] if m else "")
 
 
-def existing_same(vid: str, text: str) -> Path | None:
+def existing_same(vid: str, text: str, title: str | None = None) -> Path | None:
     """A transcript of this video already in the save folder with the same text (a lost result report made the
-    server hand the job out again): reuse it instead of writing a '(2)' copy (see same_key)."""
+    server hand the job out again): reuse it instead of writing a '(2)' copy (see same_key).
+    title (uploads): only files saved under this title, so the same file sent again with a better title gets its own file."""
     want = {same_key(text)}
     first, _, rest = next(iter(want)).partition("\n")
     if first == "Careful skipped":   # an already checked transcript of the same words is better: reuse that too
         want.add("Careful checked\n" + rest)
     for f in SAVE_DIR.glob(f"*[[]{vid}[]]*.txt"):
+        if title is not None and not f.name.startswith(f"{safe_title(title)} ["):
+            continue
         try:   # a file someone saved in another encoding, or a huge one, is simply not the same text
             if f.is_file() and f.stat().st_size <= MAX_EXISTING_BYTES and same_key(f.read_text(encoding="utf-8")) in want:
                 return f
@@ -438,7 +441,8 @@ def run_job(job: dict) -> None:
         log(f"server sent an invalid job: {job!r}")
         return
     job_options(job)
-    job["url"] = f"https://www.youtube.com/watch?v={vid}"   # rebuilt here: the file never links anywhere else
+    upload = job.get("origin") == "upload"   # a file the owner uploaded: there is no link to write
+    job["url"] = None if upload else f"https://www.youtube.com/watch?v={vid}"   # rebuilt here: the file never links anywhere else
     dur = job.get("duration")
     if not isinstance(dur, (int, float)) or not math.isfinite(dur) or not 0 <= dur <= 48 * 3600:
         job["duration"] = None
@@ -499,7 +503,7 @@ def run_job(job: dict) -> None:
         if not progress(job, "Saving to MyDrive", dev):
             raise Lost("the server gave this video to someone else")
         exts = EXTRA_EXTS if job["extras"] else ()
-        dest = existing_same(vid, text) or place(file_name(job), text, exts)
+        dest = existing_same(vid, text, str(job.get("title") or "") if upload else None) or place(file_name(job), text, exts)
         if exts:
             extras = make_extras(job, meta, segs, check_segs, checks, skipped, language, time.time() - began)
             for ext, body in extras.items():

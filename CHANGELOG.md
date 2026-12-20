@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
+### Added
+- **Upload a video or audio file** instead of pasting a link: for an Instagram reel you saved (Instagram refuses downloads
+  without a login), a phone recording or any other file. With a title, upload progress and Cancel; language, Start/End,
+  quality and extra files work as for links. The server deletes the file once its audio is ready, so **Run again** is
+  not offered for uploads. Limit: `SCRIBE_YT_MAX_UPLOAD_MB` (2000).
+- An Instagram link is answered with what to do instead.
+
+### Changed
+- Worker protocol 4. Update the worker too: a 0.3.x worker keeps getting YouTube videos, but no uploaded files (the page
+  says so).
+
+### Security
+- Only `POST /api/upload` takes more than 64 KB, and only after the host, header **and login** checks; size, free disk
+  space, queue and two-at-a-time limits are checked before the file is read. ffmpeg reads uploads only as plain media
+  files (no playlists, which could open other files).
+
 ## [0.3.1] - 2026-12-16
 
 ### Added

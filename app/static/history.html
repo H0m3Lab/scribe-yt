@@ -66,11 +66,12 @@ async function load() {
     const key = JSON.stringify(list.map(j => [j.id, j.status, j.stage, j.note]));
     if (key === lastKey) return; lastKey = key;
     $("#rows").innerHTML = list.length ? list.map(j => {
-      const link = VID.test(j.video_id) ? `<a href="https://www.youtube.com/watch?v=${j.video_id}" target="_blank" rel="noopener noreferrer">youtube.com/watch?v=${j.video_id}</a>` : "";
+      const uploaded = j.origin === "upload";   // its id only looks like a YouTube one
+      const link = uploaded ? "Uploaded file" : VID.test(j.video_id) ? `<a href="https://www.youtube.com/watch?v=${j.video_id}" target="_blank" rel="noopener noreferrer">youtube.com/watch?v=${j.video_id}</a>` : "";
       const took = j.finished && j.started ? mins(j.finished - j.started) + (j.device ? ` · ${esc(j.device.toUpperCase())}` : "") : "";
       const busy = ["queued","prep","ready","working"].includes(j.status);
       const acts = busy ? "" : `<div class="acts">
-          <button class="del" data-rerun="${esc(j.id)}" aria-label="Run again: ${esc(j.title)}"${j.source === "creator captions" ? ' title="Runs again from the audio (creator captions are no longer used)"' : ""}>Run again</button>
+          ${uploaded ? "" : `<button class="del" data-rerun="${esc(j.id)}" aria-label="Run again: ${esc(j.title)}"${j.source === "creator captions" ? ' title="Runs again from the audio (creator captions are no longer used)"' : ""}>Run again</button>`}
           <button class="del" data-del="${esc(j.id)}" aria-label="Remove from the list: ${esc(j.title)}" title="Takes it off this list; the transcript stays in MyDrive">Remove</button></div>`;
       // rows from before 0.3.0 have no profile: show nothing rather than a guess
       const quality = j.profile === "careful" ? "Careful" : j.profile === "standard" ? "Standard" : "";

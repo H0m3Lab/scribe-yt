@@ -72,3 +72,11 @@ input[aria-invalid=true]{border-color:var(--bad)}
 @media (max-width:560px){.quality{grid-template-columns:1fr}.quality .hint{margin:-6px 0 6px 26px}}
 
 h1 .logo { display: inline-block; vertical-align: -8px; margin-right: 12px; border-radius: 9px; }
+/* choosing a file instead of a link */
+[hidden]{display:none!important}
+.file{flex-basis:100%;font-size:15px;word-break:break-word}
+#pick{display:inline-block;padding:8px 0;color:var(--accent);cursor:pointer;text-decoration:underline}
+#file:focus-visible + #pick{outline:2px solid var(--accent);outline-offset:2px}
+.ftitle{flex-basis:100%;display:flex;gap:10px;align-items:center;font:700 14px Montserrat,system-ui,sans-serif}
+.ftitle input{flex:1;min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:17px "Playfair Display",Georgia,serif}
+#up{margin-top:14px}

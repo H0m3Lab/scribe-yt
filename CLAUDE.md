@@ -5,7 +5,7 @@ https://github.com/H0m3Lab/.github/blob/main/STANDARDS.md
 
 ## Purpose
 
-Paste a YouTube link and get the full transcript with timestamps as a text file, saved into a folder a sync app
+Paste a YouTube link (or upload a video/audio file) and get the full transcript with timestamps as a text file, saved into a folder a sync app
 already watches (so it appears on every PC). For one household on a home network. General purpose (talks,
 lectures, sermons for Bible study, interviews): nothing topic-specific.
 
@@ -42,6 +42,12 @@ model's words are never swapped in). The text layout is read by other apps (READ
 `[h:mm:ss] ` paragraphs and `Label: value` headers with letters-only labels. Model or setting changes: rerun `bench/`
 first and keep them only with a measured gain.
 
+Uploads (0.4.0): `POST /api/upload`, raw body, options in the query string. Job field `origin` = `upload` / `youtube`
+(missing = YouTube): **always decide by `is_upload(job)`, never by the id** (an upload's id, `u` + 10 hex of the sha256,
+looks like a YouTube one). The file is received into a job folder without `job.json` (removed at start if the server
+stopped halfway); `prep_upload` uses ffprobe + `to_audio`, never yt-dlp. Upload jobs go only to workers sending
+`X-Worker-Protocol: 4`; `url` is null and the transcript has no Link line. No rerun (the file is deleted).
+
 ## Stack
 
 - Python 3.12; FastAPI + uvicorn, yt-dlp (+ deno for YouTube JS), ffmpeg; worker: requests, faster-whisper
@@ -67,7 +73,8 @@ deploy/restart.ps1        restart the worker (only Scribe-YT's own processes)
 deploy/worker-constraints.txt  exact package versions for the worker PC
 requirements.in / .txt    server packages / the same locked with versions + hashes (README: how to update)
 tests/                    test_login.py + test_security.py + test_audit.py (server), test_worker.py (worker + formatter),
-                          test_quality.py (0.3.0: faithfulness, flags, Careful, text layout, extra files)
+                          test_quality.py (0.3.0: faithfulness, flags, Careful, text layout, extra files),
+                          test_upload.py (uploads: limits over a real connection, restart, worker files, ffmpeg)
 ```
 
 ## Commands
@@ -75,7 +82,7 @@ tests/                    test_login.py + test_security.py + test_audit.py (serv
 | Task | Command |
 |---|---|
 | Install (server deps) | `pip install --require-hashes -r requirements.txt` |
-| Test | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_security.py && python tests/test_worker.py && python tests/test_audit.py && python tests/test_quality.py` |
+| Test | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_security.py && python tests/test_worker.py && python tests/test_audit.py && python tests/test_quality.py && python tests/test_upload.py` |
 | Lint | `ruff check --select E9,F63,F7,F82,F401,F841 .` |
 | Run locally | `cd app && SCRIBE_YT_DATA=./data SCRIBE_YT_WORKER_TOKEN=dev-token-at-least-32-characters-long uvicorn scribe_yt:app --port 8796` | <!-- guard:allow -->
 | Docker image | `docker build -t scribe-yt:local .` |
@@ -113,7 +120,7 @@ CHANGELOG line.
 
 - Built-in login: the first visitor creates it (`/data/login.json`, PBKDF2 hash), signed session cookie, attempt
   limit, `python scribe_yt.py reset-login`. The guard middleware checks, before any handler: host (IP,
-  `localhost` or `SCRIBE_YT_ALLOWED_HOSTS`), `X-Scribe-YT: 1` on every non-GET, body size (64 KB), then the
+  `localhost` or `SCRIBE_YT_ALLOWED_HOSTS`), `X-Scribe-YT: 1` on every non-GET, body size (64 KB; only `POST /api/upload` may be larger, and there the login is checked first), then the
   login. `X-Forwarded-Proto` counts only from `SCRIBE_YT_TRUSTED_PROXIES` (uvicorn runs with
   `--no-proxy-headers`).
 - Links: `video_id()` takes only the 11-character id from youtube.com / youtu.be video links; yt-dlp gets only
@@ -121,7 +128,7 @@ CHANGELOG line.
   hosts, at most 20 MB. Text from YouTube (title, channel) is made one line (`one_line`) and shown with `esc()`.
 - Routes: public (host check, header on POST): GET `/login`, `/setup`, `/style.css`, `/fonts/*`, `/api/status`
   (version only unless signed in), POST `/api/setup` (only while no login exists), `/api/login`. Login + host +
-  header: every page, GET `/api/jobs`, POST `/api/jobs`, `/api/jobs/{id}/rerun`, `/api/logout`, DELETE
+  header: every page, GET `/api/jobs`, POST `/api/jobs`, POST `/api/upload`, `/api/jobs/{id}/rerun`, `/api/logout`, DELETE
   `/api/jobs/{id}`. `/api/worker/*`: worker token (constant-time, in the guard before any body is read) + required
   attempt number. No `/docs` or `/openapi.json`.
 - Never hardcode credentials or private values (real IPs, host names, domains, keys, names). Use placeholders like

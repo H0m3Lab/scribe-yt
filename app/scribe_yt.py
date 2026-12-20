@@ -1,9 +1,10 @@
-"""Scribe-YT server: paste a YouTube link, get the full transcript with timestamps in MyDrive.
+"""Scribe-YT server: paste a YouTube link or upload a video/audio file, get the full transcript with timestamps in MyDrive.
 
 Runs all the time (Docker on the main server). Flow of one video:
   queued  -> server reads the video's details (yt-dlp)                                     (prep thread)
              creator captions in the right language that cover the video -> segments.json
              otherwise the audio, 16 kHz mono, lossless (FLAC)           -> audio.flac
+             an uploaded file: no yt-dlp, its own sound track            -> audio.flac (the upload is then deleted)
   ready   -> waiting for the worker PC
   working -> a worker claimed it (lease + attempt number, renewed every 20 s; back to ready if the worker vanishes, failed after
              MAX_ATTEMPTS)
@@ -35,9 +36,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, Form, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.requests import ClientDisconnect
 
 try:
     import transcript   # in the image: copied next to this file
@@ -45,7 +48,7 @@ except ImportError:      # in the repository: one copy, shared with the worker
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "worker"))
     import transcript
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SCRIBE_YT_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -61,9 +64,19 @@ LEASE_SECONDS = int(os.environ.get("SCRIBE_YT_LEASE_SECONDS", "1800"))  # the wo
 MAX_ATTEMPTS = int(os.environ.get("SCRIBE_YT_MAX_ATTEMPTS", "3"))
 KEEP_DAYS = int(os.environ.get("SCRIBE_YT_KEEP_DAYS", "365"))  # history records only; no transcripts are kept
 FFMPEG = os.environ.get("SCRIBE_YT_FFMPEG", "ffmpeg")
+FFPROBE = os.environ.get("SCRIBE_YT_FFPROBE", "ffprobe")
 FFMPEG_TIMEOUT = int(os.environ.get("SCRIBE_YT_FFMPEG_TIMEOUT", "1800"))
 MAX_ACTIVE = int(os.environ.get("SCRIBE_YT_MAX_ACTIVE", "25"))
 MAX_VTT_BYTES = 20 << 20
+# Uploaded files (a saved Instagram reel, a phone recording...). The file is deleted once its audio is prepared.
+MAX_UPLOAD_MB = int(os.environ.get("SCRIBE_YT_MAX_UPLOAD_MB", "2000"))
+MAX_UPLOADS = 2              # at the same time
+UPLOAD_IDLE_SECONDS = 60     # no data for this long: the upload is given up and its slot is free again
+DISK_RESERVE = 2 << 30       # stays free on the data disk (room for the prepared audio too)
+UPLOAD_NAME = "source.upload"
+# Plain media files only. Playlist-like formats (hls, concat, dash...) can make ffmpeg open other files.
+UPLOAD_FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,ogg,flac,aac,amr"
+UPLOAD_AGAIN = "Upload the file again (Scribe-YT does not keep uploaded files)."
 PREP_SECONDS = int(os.environ.get("SCRIBE_YT_PREP_TIMEOUT", "3600"))  # one video's download, wall clock
 # Creator captions are used only when they cover most of the video and have a plausible amount of text
 # (a track can be a translation, lyrics only or just "[Music]"); otherwise the audio is transcribed.
@@ -72,6 +85,7 @@ PREP_SECONDS = int(os.environ.get("SCRIBE_YT_PREP_TIMEOUT", "3600"))  # one vide
 USE_CAPTIONS = os.environ.get("SCRIBE_YT_USE_CAPTIONS", "0").strip() == "1"
 PROFILES = ("standard", "careful")
 WORKER_PROTOCOL = 3   # 0.3.0 workers: profiles, extra files, word times
+UPLOAD_PROTOCOL = 4   # 0.4.0 workers: uploaded files (an older one would write a false YouTube link into the transcript)
 CAPTION_MIN_COVER = 0.7
 CAPTION_MIN_WORDS_PER_MIN = 20
 # Names the web page answers under (besides IP addresses and localhost): stops DNS rebinding.
@@ -88,6 +102,7 @@ JOBS.mkdir(parents=True, exist_ok=True)
 jobs: dict[str, dict] = {}
 lock = threading.Lock()
 prep_q: "queue.Queue[str]" = queue.Queue()
+uploads: dict[str, int] = {}   # job id -> size of each upload being received right now (under the lock)
 worker_seen = {"at": 0.0, "device": None, "protocol": None}
 
 
@@ -167,12 +182,17 @@ def update(jid: str, **kw) -> None:
             save(job)
 
 
-def clear_files(jid: str) -> None:
-    """Remove everything of a job except its history record (audio, captions)."""
+def is_upload(job: dict) -> bool:
+    """Decided by the job's origin only, never by what its id looks like. Jobs from before 0.4.0 have none: YouTube."""
+    return job.get("origin") == "upload"
+
+
+def clear_files(jid: str, keep: str | None = None) -> None:
+    """Remove everything of a job except its history record (audio, captions); keep: one more file name to leave."""
     d = job_dir(jid)
     if d.exists():
         for f in d.iterdir():
-            if f.name != "job.json":
+            if f.name not in ("job.json", keep):
                 f.unlink(missing_ok=True)
 
 
@@ -194,8 +214,8 @@ def load_jobs() -> None:
             continue
         jobs[job["id"]] = job
         if st in ("queued", "prep"):
-            clear_files(job["id"])   # a half-finished download: start it again
-            job.update(status="queued", stage="Waiting in line", kind=None)
+            clear_files(job["id"], UPLOAD_NAME if is_upload(job) else None)   # a half-finished download: start it again
+            job.update(status="queued", stage="Waiting in line", kind=None)   # (an uploaded file is complete: keep it)
             prep_q.put(job["id"])
         elif st == "working":
             job.update(status="ready", stage=f"Waiting for {WORKER_NAME}", lease=None)
@@ -205,12 +225,14 @@ def load_jobs() -> None:
 
 
 def new_job(vid: str, language: str, start: int | None = None, end: int | None = None, capped: bool = False,
-            profile: str = "standard", extras: bool = False) -> dict:
-    jid = uuid.uuid4().hex[:12]
-    job_dir(jid).mkdir(parents=True)
-    job = {"id": jid, "video_id": vid, "url": watch_url(vid), "language": language, "requested_language": language,
+            profile: str = "standard", extras: bool = False, upload: str | None = None, title: str | None = None) -> dict:
+    """Put a video in line. upload: the job id whose folder already holds a completely received file."""
+    jid = upload or uuid.uuid4().hex[:12]
+    job_dir(jid).mkdir(parents=True, exist_ok=bool(upload))
+    job = {"id": jid, "origin": "upload" if upload else "youtube", "video_id": vid,
+           "url": None if upload else watch_url(vid), "language": language, "requested_language": language,
            "start": start, "end": end, "profile": profile if profile in PROFILES else "standard", "extras": bool(extras),
-           "note": None, "title": "Fetching title…",
+           "note": None, "title": title or "Fetching title…",
            "channel": None, "uploaded": None, "duration": None, "kind": None, "source": None,
            "status": "queued", "stage": "Waiting in line", "percent": None, "error": None, "saved": None,
            "device": None, "lease": None, "attempt": 0, "created": time.time(), "started": None, "finished": None}
@@ -372,15 +394,16 @@ def captions_usable(segments: list, start: float, end: float) -> bool:
     return segments[-1][0] - start >= length * CAPTION_MIN_COVER and words >= length / 60 * CAPTION_MIN_WORDS_PER_MIN
 
 
-def to_audio(jid: str, src: Path, start: int, length: float) -> Path:
+def to_audio(jid: str, src: Path, start: int, length: float, formats: str | None = None) -> Path:
     """16 kHz mono FLAC of [start, start + length): what speech-to-text needs, lossless, about 50 MB per hour (the
     worker downloads it; 32 kbit/s Opus cost accuracy with the 0.3.0 speech detection, see bench/README.md). -ss before -i seeks in the input; after that the output starts at 0, so the end is given as a
-    length (-t), never as -to (which would then also count from the start and cut too much)."""
+    length (-t), never as -to (which would then also count from the start and cut too much).
+    formats: the only file formats ffmpeg may read it as (uploads)."""
     dest = job_dir(jid) / "audio.flac"
     seek = ["-ss", str(start)] if start else []
     # -protocol_whitelist file: a crafted "audio" file (playlist) can't make ffmpeg open URLs
     p = subprocess.Popen([FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file",
-                          *seek, "-i", str(src), "-t", f"{min(length, MAX_HOURS * 3600):.3f}", "-vn", "-ac", "1", "-ar", "16000",
+                          *(["-format_whitelist", formats] if formats else []), *seek, "-i", str(src), "-t", f"{min(length, MAX_HOURS * 3600):.3f}", "-vn", "-ac", "1", "-ar", "16000",
                           "-c:a", "flac", "-sample_fmt", "s16", str(dest)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env={"PATH": os.environ.get("PATH", "")})
     try:
@@ -401,6 +424,51 @@ def to_audio(jid: str, src: Path, start: int, length: float) -> Path:
     return dest
 
 
+def probe_upload(src: Path) -> float:
+    """Length in seconds of an uploaded file that has sound. Raises ValueError with a message for the page."""
+    try:
+        p = subprocess.run([FFPROBE, "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", UPLOAD_FORMATS,
+                            "-select_streams", "a", "-show_entries", "format=duration:stream=codec_type", "-of", "json", str(src)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+                           env={"PATH": os.environ.get("PATH", "")})
+    except subprocess.TimeoutExpired:
+        raise ValueError("Reading this file took too long; it may be damaged.") from None
+    try:
+        info = json.loads(p.stdout or "{}") if p.returncode == 0 else None
+    except ValueError:
+        info = None
+    if not info:
+        raise ValueError("This file is not a video or audio file Scribe-YT can read (MP4, MOV, WebM, MP3, M4A, WAV...).")
+    if not info.get("streams"):
+        raise ValueError("This file has no sound, so there is nothing to transcribe.")
+    try:
+        duration = float((info.get("format") or {}).get("duration") or 0)
+    except ValueError:
+        duration = 0.0
+    if not 0 < duration < 1e7:   # also refuses nan and inf
+        raise ValueError("This file does not say how long it is; it can't be transcribed.")
+    return duration
+
+
+def prep_upload(jid: str, job: dict) -> None:
+    """An uploaded file: its own sound track, never yt-dlp or the network."""
+    src = job_dir(jid) / UPLOAD_NAME
+    if not src.exists():   # the server stopped between preparing the audio and noting it
+        raise ValueError("The uploaded file is gone. " + UPLOAD_AGAIN)
+    update(jid, stage="Reading the file")
+    duration = probe_upload(src)
+    lo, hi, start, end = resolve_section(job.get("start"), job.get("end"), duration)
+    update(jid, start=start, end=end, duration=duration, stage="Preparing the audio")
+    to_audio(jid, src, int(lo), hi - lo, UPLOAD_FORMATS)
+    audio_ready(jid, job)
+
+
+def audio_ready(jid: str, job: dict) -> None:
+    update(jid, kind="audio", source="speech-to-text", status="ready",
+           stage=f"Waiting for {WORKER_NAME} (speech-to-text, about "
+                 f"{'5 minutes' if job.get('profile') == 'careful' else 'a minute'} per hour of video)")
+
+
 def take_for_prep(jid: str) -> dict | None:
     """The job, moved to 'prep' in one step under the lock; None if it was deleted (or taken) meanwhile."""
     with lock:
@@ -413,11 +481,17 @@ def take_for_prep(jid: str) -> dict | None:
 
 
 def prep(jid: str) -> None:
-    import yt_dlp
-
     job = take_for_prep(jid)
     if job is None:
         return
+    if is_upload(job):
+        try:
+            prep_upload(jid, job)
+        except Exception as e:
+            fail(jid, str(e).strip() or e.__class__.__name__)
+        return
+    import yt_dlp
+
     try:
         update(jid, stage="Reading the video's details")
         with yt_dlp.YoutubeDL(ydl_opts(jid)) as ydl:
@@ -463,9 +537,7 @@ def prep(jid: str) -> None:
             raise RuntimeError("Download finished but no audio file was found.")
         update(jid, stage="Preparing the audio")
         to_audio(jid, src, int(lo), hi - lo)
-        update(jid, kind="audio", source="speech-to-text", status="ready",
-               stage=f"Waiting for {WORKER_NAME} (speech-to-text, about "
-                     f"{'5 minutes' if job.get('profile') == 'careful' else 'a minute'} per hour of video)")
+        audio_ready(jid, job)
     except Exception as e:  # every failure goes to the page, the thread keeps running
         fail(jid, str(e).replace("ERROR: ", "").strip() or e.__class__.__name__)
 
@@ -502,7 +574,7 @@ def housekeeping() -> None:
                     save(j)
                 elif expired:   # still under the lock: a result that just arrived can't be overwritten
                     fail_locked(j, f"{WORKER_NAME} stopped answering {MAX_ATTEMPTS} times while working on this video. "
-                                   "Use Run again in History to try once more.")
+                                   + (UPLOAD_AGAIN if is_upload(j) else "Use Run again in History to try once more."))
         if j["status"] in ("done", "failed") and j.get("finished") and now - j["finished"] > KEEP_DAYS * 86400:
             with lock:
                 jobs.pop(j["id"], None)
@@ -722,7 +794,8 @@ async def guard(request: Request, call_next):
     1. the page answers only under an IP, localhost or SCRIBE_YT_ALLOWED_HOSTS (DNS rebinding);
     2. every change needs the X-Scribe-YT header, which a foreign web page can't send without a CORS preflight
        that this app never allows (CSRF);
-    3. size limit: every request body here is small (64 KB);
+    3. size limit: every request body here is small (64 KB), except a file sent to POST /api/upload by someone who is
+       already signed in (checked first, so nobody else can send more than 64 KB; the route has its own limit);
     4. the login: everything except the few public paths needs a valid session cookie.
     The worker API skips 1, 2 and 4: it has its own token, checked here first (so nobody else can make the server
     read a body) and again in each worker route."""
@@ -746,8 +819,12 @@ async def guard(request: Request, call_next):
     # A chunked body has no length to check up front and would be read whole before any limit applies.
     if "transfer-encoding" in request.headers:
         return JSONResponse({"detail": "Send a Content-Length (chunked bodies are not accepted)."}, status_code=411)
+    upload = not worker and request.method == "POST" and path == "/api/upload"
+    if upload and not session_ok(request.cookies.get(COOKIE), get_login()):   # close: don't read the file behind it
+        return headers(JSONResponse({"detail": "Sign in first."}, status_code=401, headers={"Connection": "close"}))
     try:
-        too_big = int(request.headers.get("content-length") or 0) > MAX_SMALL_BODY
+        size = int(request.headers.get("content-length") or 0)
+        too_big = size < 0 or (size > MAX_SMALL_BODY and not upload)
     except ValueError:
         too_big = True
     if too_big:
@@ -802,7 +879,9 @@ def status(request: Request):
     online = time.time() - worker_seen["at"] < 60
     proto = worker_seen["protocol"]
     return {"version": VERSION, "worker": {"name": WORKER_NAME, "online": online, "device": worker_seen["device"],
-                                           "outdated": online and (proto or 0) < WORKER_PROTOCOL}}
+                                           "outdated": online and (proto or 0) < WORKER_PROTOCOL,
+                                           "uploads": not online or (proto or 0) >= UPLOAD_PROTOCOL},
+            "max_upload_mb": MAX_UPLOAD_MB}
 
 
 # ---------- sign-in routes ----------
@@ -882,14 +961,11 @@ def list_jobs():
         return [public(j) for j in sorted(jobs.values(), key=lambda j: j["created"], reverse=True)]
 
 
-@app.post("/api/jobs")
-def add_url(body: UrlJob):
-    vid = video_id(body.url)
-    if not vid:
-        raise HTTPException(400, "Paste the link of one YouTube video (youtube.com/watch?v=…, youtu.be/…, /shorts/ or /live/).")
-    lang = check_language(body.language)
+def check_options(language: str, start_text: str, end_text: str, profile: str) -> tuple[str, int | None, int | None]:
+    """(language, start, end) for a new job, the same rules for links and uploads; 400 with a plain message if not."""
+    lang = check_language(language)
     try:
-        start, end = parse_time(body.start), parse_time(body.end)
+        start, end = parse_time(start_text), parse_time(end_text)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     if end == 0:
@@ -898,9 +974,98 @@ def add_url(body: UrlJob):
         raise HTTPException(400, "End must be after Start.")
     if end is not None and end - (start or 0) > MAX_HOURS * 3600:
         raise HTTPException(400, f"The part to transcribe is longer than {MAX_HOURS:g} hours.")
-    if body.profile not in PROFILES:
+    if profile not in PROFILES:
         raise HTTPException(400, "Quality: Standard or Careful.")
-    return public(new_job(vid, lang, start or None, end, capped=True, profile=body.profile, extras=body.extras))
+    return lang, start or None, end
+
+
+@app.post("/api/jobs")
+def add_url(body: UrlJob):
+    vid = video_id(body.url)
+    if not vid:
+        if "instagram.com/" in body.url.lower():
+            raise HTTPException(400, "Instagram doesn't let Scribe-YT fetch its videos. Save the reel, then choose the file here.")
+        raise HTTPException(400, "Paste the link of one YouTube video (youtube.com/watch?v=…, youtu.be/…, /shorts/ or /live/).")
+    lang, start, end = check_options(body.language, body.start, body.end, body.profile)
+    return public(new_job(vid, lang, start, end, capped=True, profile=body.profile, extras=body.extras))
+
+
+def reserve_upload(size: int) -> str:
+    """Every limit, checked before a byte of the file is read; returns the id of a fresh job folder. The folder has no
+    job.json until the file is complete, so load_jobs() removes it if the server stops halfway."""
+    if size <= 0:
+        raise HTTPException(400, "That file is empty.")
+    if size > MAX_UPLOAD_MB << 20:
+        raise HTTPException(413, f"That file is larger than {MAX_UPLOAD_MB} MB.")
+    if time.time() - worker_seen["at"] < 60 and (worker_seen["protocol"] or 0) < UPLOAD_PROTOCOL:
+        raise HTTPException(409, f"Scribe-YT on {WORKER_NAME} needs updating before it can take uploaded files.")
+    with lock:
+        if len(uploads) >= MAX_UPLOADS:
+            raise HTTPException(429, f"{MAX_UPLOADS} files are already being uploaded. Try again when one is done.")
+        active = sum(1 for j in jobs.values() if j["status"] in ACTIVE) + len(uploads)
+        if active >= MAX_ACTIVE:
+            raise HTTPException(429, f"{active} videos are already waiting. Try again when some are done.")
+        if shutil.disk_usage(JOBS).free - sum(uploads.values()) - size < DISK_RESERVE:
+            raise HTTPException(507, "The server does not have enough free disk space for this file.")
+        jid = uuid.uuid4().hex[:12]
+        job_dir(jid).mkdir(parents=True)
+        uploads[jid] = size
+    return jid
+
+
+async def receive(request: Request, dest: Path, size: int) -> str:
+    """Stream the request body to dest (never the whole file in memory) and return its sha256. Exactly `size` bytes or
+    an error. Disk writes run in a thread, so the page and the worker keep being answered."""
+    digest, got, buf = hashlib.sha256(), 0, bytearray()
+
+    def write(data: bytes) -> None:
+        fh.write(data)
+        digest.update(data)
+
+    stream = request.stream().__aiter__()
+    with dest.open("xb") as fh:
+        while True:
+            try:
+                chunk = await asyncio.wait_for(stream.__anext__(), UPLOAD_IDLE_SECONDS)
+            except StopAsyncIteration:
+                break
+            except (asyncio.TimeoutError, ClientDisconnect):
+                raise HTTPException(400, "The upload stopped before the file was complete. Choose the file again.") from None
+            got += len(chunk)
+            if got > size:
+                raise HTTPException(400, "The upload was longer than announced.")
+            buf += chunk
+            if len(buf) >= 1 << 20:
+                await run_in_threadpool(write, bytes(buf))
+                buf.clear()
+        if buf:
+            await run_in_threadpool(write, bytes(buf))
+    if got != size:
+        raise HTTPException(400, "The upload stopped before the file was complete. Choose the file again.")
+    return digest.hexdigest()
+
+
+@app.post("/api/upload")
+async def add_upload(request: Request, title: str = "", language: str = "auto", start: str = "", end: str = "",
+                     profile: str = "standard", extras: bool = False):
+    """A video or audio file as the raw request body (signed in only: see guard). The options are in the address, so
+    they are checked before the file is read."""
+    lang, s, e = check_options(language, start, end, profile)
+    size = int(request.headers.get("content-length") or 0)   # a number: the guard checked it
+    jid = reserve_upload(size)
+    kept = False
+    try:
+        sha = await receive(request, job_dir(jid) / UPLOAD_NAME, size)
+        # an 11-character id like a YouTube one (it goes into the file name); the same file always gets the same id
+        job = new_job("u" + sha[:10], lang, s, e, capped=True, profile=profile, extras=extras, upload=jid,
+                      title=one_line(title, 200) or "Uploaded video")
+        kept = True
+        return public(job)
+    finally:   # also when the browser goes away: no half file, no slot that stays taken
+        with lock:
+            uploads.pop(jid, None)
+        if not kept:
+            shutil.rmtree(job_dir(jid), ignore_errors=True)
 
 
 def get_job(jid: str) -> dict:
@@ -914,6 +1079,8 @@ def rerun(jid: str):
     job = get_job(jid)
     if job["status"] not in ("done", "failed"):
         raise HTTPException(409, "This video is still being worked on.")
+    if is_upload(job):
+        raise HTTPException(400, UPLOAD_AGAIN)
     if not VIDEO_ID.match(str(job.get("video_id"))):
         raise HTTPException(400, "This history entry has no valid video.")
     lang = str(job.get("requested_language") or "auto")   # what the owner chose, not the caption track found
@@ -970,7 +1137,9 @@ def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str 
     if proto < WORKER_PROTOCOL:
         return {"job": None}
     with lock:
-        ready = sorted((j for j in jobs.values() if j["status"] == "ready"), key=lambda j: j["created"])
+        # an upload waits for a worker that knows uploads; it never holds up the YouTube videos behind it
+        ready = sorted((j for j in jobs.values() if j["status"] == "ready"
+                        and (proto >= UPLOAD_PROTOCOL or not is_upload(j))), key=lambda j: j["created"])
         if not ready:
             return {"job": None}
         job = ready[0]
@@ -978,7 +1147,7 @@ def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str 
         job.update(status="working", lease=time.time() + LEASE_SECONDS, attempt=attempt, percent=None,
                    stage=f"Writing the transcript on {WORKER_NAME}" if job["kind"] == "captions" else f"Starting speech-to-text on {WORKER_NAME}")
         save(job)
-    keys = ("id", "video_id", "url", "title", "channel", "uploaded", "duration", "kind", "source", "language", "start", "end")
+    keys = ("id", "video_id", "url", "title", "channel", "uploaded", "duration", "kind", "source", "language", "start", "end", "origin")
     return {"job": {**{k: job.get(k) for k in keys}, "attempt": attempt,
                     "profile": job.get("profile") if job.get("profile") in PROFILES else "standard",
                     "extras": job.get("extras") is True}}

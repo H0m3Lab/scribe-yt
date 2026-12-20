@@ -12,7 +12,7 @@
 <main>
   <div class="nav"><a href="history.html">History</a> · <button class="link" id="signout">Sign out</button></div>
   <h1><img src="logo.svg" alt="" width="40" height="40" class="logo">Scribe-YT</h1>
-  <p class="sub">Paste a YouTube link. The full transcript, with timestamps, lands in your MyDrive.</p>
+  <p class="sub">Paste a YouTube link, or choose a video you saved (an Instagram reel, for example). The full transcript, with timestamps, lands in your MyDrive.</p>
 
   <div class="status"><span><span class="dot" id="wdot"></span><span id="wtxt">GPU PC</span></span>
     <span>Transcripts are saved to MyDrive \ Scribe-YT</span></div>
@@ -21,6 +21,13 @@
     <form id="f" novalidate>
       <input type="url" id="url" placeholder="https://www.youtube.com/watch?v=…" required autocomplete="off"
              aria-label="YouTube link" aria-describedby="msg">
+      <div class="file">
+        <input type="file" id="file" class="sr" accept="video/*,audio/*" aria-describedby="msg">
+        <label for="file" id="pick">or choose a video or audio file</label>
+        <span id="picked" hidden><span id="fname"></span> <button type="button" class="del" id="unpick">Use a link instead</button></span>
+      </div>
+      <label class="ftitle" id="titlebox" for="title" hidden>Title <input id="title" maxlength="200" autocomplete="off"
+             placeholder="Becomes the name of the transcript"></label>
       <select id="lang" title="Language of the video" aria-label="Language of the video">
         <option value="auto">Language: detect</option>
         <option value="en">English</option><option value="es">Spanish</option><option value="pt">Portuguese</option>
@@ -46,8 +53,14 @@
       </fieldset>
       <button class="primary" id="go">Transcribe</button>
     </form>
+    <div id="up" hidden>
+      <div class="row"><div class="stage" id="uptxt"></div><button type="button" class="del" id="upstop">Cancel upload</button></div>
+      <div class="bar" id="upbar" role="progressbar" aria-label="Upload" aria-valuemin="0" aria-valuemax="100"><i class="pct"></i></div>
+      <p class="hint">Keep this page open and the screen on until the upload finishes.</p>
+    </div>
     <p id="msg" role="alert"></p>
-    <p class="hint">One video at a time; a link from a playlist works (only that video is used). The GPU PC listens to
+    <p class="hint">One video at a time; a link from a playlist works (only that video is used). Instagram links don't work: save the
+      reel and choose the file; it is deleted from the server once its audio is ready. The GPU PC listens to
       the audio and writes down what was said, word for word; nothing is summarized or corrected.</p>
   </div>
 
@@ -89,9 +102,9 @@ document.querySelector("#signout").onclick = async () => {
 };
 
 function render(list) {
-  if (!list.length) { $("#jobs").innerHTML = '<div class="card empty">Nothing running. Paste a link above.</div>'; return; }
+  if (!list.length) { $("#jobs").innerHTML = '<div class="card empty">Nothing running. Paste a link or choose a file above.</div>'; return; }
   $("#jobs").innerHTML = list.map(j => {
-    const meta = [j.channel, len(j.duration), part(j), j.source, j.profile === "careful" ? "Careful" : "",
+    const meta = [j.origin === "upload" ? "Uploaded file" : "", j.channel, len(j.duration), part(j), j.source, j.profile === "careful" ? "Careful" : "",
                   j.device === "cpu" ? "processor (slow)" : j.device === "gpu" ? "GPU" : ""]
       .filter(Boolean).map(esc).join(" · ");
     const p = Number(j.percent); j.percent = Number.isFinite(p) && j.percent !== null ? Math.max(0, Math.min(100, Math.round(p))) : null;
@@ -137,23 +150,67 @@ async function refresh() {
 const YT = /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com\/(watch\?|shorts\/|live\/|embed\/)|youtu\.be\/)/i;
 function bad(text, field = "#url") { $("#msg").textContent = text; $(field).setAttribute("aria-invalid", "true"); $(field).focus(); }
 
+// A file instead of a link: shown with its title field; one or the other, never both.
+let file = null, maxMb = 2000, sending = null;
+function pick(f) {
+  file = f || null;
+  if (!file) $("#file").value = "";
+  $("#url").hidden = !!file; $("#pick").hidden = !!file; $("#picked").hidden = !file; $("#titlebox").hidden = !file;
+  $("#go").textContent = file ? "Upload and transcribe" : "Transcribe"; $("#msg").textContent = "";
+  if (!file) return;
+  $("#url").value = "";
+  $("#fname").textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1048576))} MB)`;
+  $("#title").value = file.name.replace(/[.][^.]{1,5}$/, "").slice(0, 200);
+}
+$("#file").onchange = () => { if ($("#file").files[0]) pick($("#file").files[0]); };
+$("#unpick").onclick = () => { if (!sending) { pick(null); $("#url").focus(); } };
+// a file dropped anywhere on the page is chosen (and never opened by the browser instead)
+const hasFile = e => [...(e.dataTransfer?.types || [])].includes("Files");
+addEventListener("dragover", e => { if (hasFile(e)) e.preventDefault(); });
+addEventListener("drop", e => { if (!hasFile(e)) return; e.preventDefault(); if (!sending && e.dataTransfer.files[0]) pick(e.dataTransfer.files[0]); });
+
+// XMLHttpRequest, because fetch can't show how much has been sent
+function upload(f, options) {
+  return new Promise((done, stop) => {
+    const x = sending = new XMLHttpRequest();
+    const show = p => { $("#uptxt").textContent = p < 100 ? `Uploading · ${p}%` : "Uploaded, the server is saving it…";
+      $("#upbar").setAttribute("aria-valuenow", p); $("#upbar i").style.width = Math.max(2, p) + "%"; };
+    show(0); $("#up").hidden = false;
+    x.open("POST", "api/upload?" + new URLSearchParams(options));
+    x.setRequestHeader("X-Scribe-YT", "1"); x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.upload.onprogress = e => { if (e.lengthComputable) show(Math.floor(e.loaded / e.total * 100)); };
+    x.onload = () => {
+      if (x.status === 401) { location.href = "login"; return stop(new Error("Signed out")); }
+      let b = {}; try { b = JSON.parse(x.responseText); } catch (e) {}
+      x.status < 300 && b.id ? done(b) : stop(new Error(typeof b.detail === "string" ? b.detail : `Error ${x.status}`));
+    };
+    x.onerror = () => stop(new Error("The upload stopped. Check the connection and that you are still signed in, then try again."));
+    x.onabort = () => stop(new Error("Upload cancelled."));
+    x.send(f);
+  }).finally(() => { sending = null; $("#up").hidden = true; });
+}
+$("#upstop").onclick = () => sending?.abort();
+
 $("#f").onsubmit = async e => {
   e.preventDefault(); $("#msg").textContent = "";
   ["#url", "#start", "#end"].forEach(f => $(f).removeAttribute("aria-invalid"));
   const url = $("#url").value.trim();
-  if (!url) return bad("Paste a YouTube link first.");
-  if (!YT.test(url)) return bad(/list=/.test(url) ? "That's a playlist link. Open one video and paste its link." : "That isn't a YouTube video link (youtube.com/watch?v=…, youtu.be/…, /shorts/ or /live/).");
+  if (file && file.size > maxMb * 1048576) return bad(`That file is larger than ${maxMb} MB.`, "#unpick");
+  if (!file && !url) return bad("Paste a YouTube link or choose a file first.");
+  if (!file && /instagram[.]com/i.test(url)) return bad("Instagram doesn't let Scribe-YT fetch its videos. Save the reel, then choose the file here.");
+  if (!file && !YT.test(url)) return bad(/list=/.test(url) ? "That's a playlist link. Open one video and paste its link." : "That isn't a YouTube video link (youtube.com/watch?v=…, youtu.be/…, /shorts/ or /live/).");
   let s, en;
   try { s = parseTime($("#start").value); } catch (err) { return bad(err.message, "#start"); }
   try { en = parseTime($("#end").value); } catch (err) { return bad(err.message, "#end"); }
   if (en !== null && en <= (s ?? 0)) return bad(s ? "End must be after Start." : "End must be after the start of the video.", "#end");
   $("#go").disabled = true;
   try {
-    const j = await api("api/jobs", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({url, language:$("#lang").value, start:$("#start").value.trim(), end:$("#end").value.trim(),
-                           profile: document.querySelector('input[name="profile"]:checked').value, extras: $("#extras").checked})});
-    watching.add(j.id); $("#url").value = ""; $("#start").value = ""; $("#end").value = ""; refresh();
-  } catch (err) { bad(err.message, /\bEnd\b/.test(err.message) ? "#end" : /\bStart\b|time/.test(err.message) ? "#start" : "#url"); }
+    const options = {language:$("#lang").value, start:$("#start").value.trim(), end:$("#end").value.trim(),
+                     profile: document.querySelector('input[name="profile"]:checked').value, extras: $("#extras").checked};
+    const j = file ? await upload(file, {...options, title: $("#title").value.trim()})
+      : await api("api/jobs", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url, ...options})});
+    watching.add(j.id); pick(null); $("#url").value = ""; $("#start").value = ""; $("#end").value = ""; refresh();
+  } catch (err) { bad(err.message, /\bEnd\b/.test(err.message) ? "#end" : /\bStart\b|not a time/.test(err.message) ? "#start" : file ? "#unpick" : "#url"); }
   finally { $("#go").disabled = false; }
 };
 
@@ -170,8 +227,10 @@ async function status() {
   try {
     const s = await api("api/status");
     $("#foot").textContent = `Scribe-YT ${s.version}`;
+    maxMb = s.max_upload_mb || maxMb;
     $("#wdot").className = "dot" + (s.worker.online ? " on" : "");
     $("#wtxt").textContent = `${s.worker.name}: ` + (s.worker.outdated ? "needs updating (videos wait until its Scribe-YT worker is updated)"
+      : !s.worker.uploads ? "ready for links; needs updating before it can take files"
       : s.worker.online ? "ready" : "offline (videos wait until it is on)");
   } catch (e) {}
 }

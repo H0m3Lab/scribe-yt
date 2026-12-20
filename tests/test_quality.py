@@ -242,7 +242,7 @@ check("check marks and lines don't break reuse", w.same_key("T\n\nProfile: Caref
       == w.same_key("T\n\nProfile: Careful (b)\nCheck: none\n\n[0:00:01] Hi there."))
 j0 = {"profile": "weird", "extras": "yes"}; w.job_options(j0)
 check("unknown profile/extras from the server -> Standard, no extras", j0 == {"profile": "standard", "extras": False})
-check("worker sends protocol 3", w.H["X-Worker-Protocol"] == "3")
+check("worker sends protocol 4", w.H["X-Worker-Protocol"] == "4")
 
 # extras naming: a number only when the transcript and all its extras are free
 w.SAVE_DIR.joinpath("Name [dQw4w9WgXcQ].json").write_text("{}", encoding="utf-8")
