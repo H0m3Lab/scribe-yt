@@ -89,6 +89,16 @@ a = begin(3 << 20, 1000)
 check("stalled upload answered 400, slot free, nothing left", b" 400 " in a.recv(200) and until(lambda: not s.uploads and folders() == before))
 a.close(); s.UPLOAD_IDLE_SECONDS = 60
 
+# links added while a file is being received must not cost that file its place
+s.MAX_ACTIVE = 1
+a = begin(1000, 500)
+until(lambda: len(s.uploads) == 1)
+link = s.new_job("dQw4w9WgXcQ", "auto", capped=True)["id"]
+a.sendall(b"x" * 500)
+check("a received file is kept although links filled the queue", b" 200 " in a.recv(200) and len(s.jobs) == 2)
+a.close(); s.MAX_ACTIVE = 25
+for x in list(s.jobs): c.delete(f"/api/jobs/{x}", headers=LH)
+
 # ---- a good upload ----
 data = os.urandom(3 << 20)
 up = lambda body=data, **q: c.post("/api/upload", params=q, content=body, headers=LH)
@@ -184,7 +194,14 @@ else:
     for kind, body in (("hls", f"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{root}/secret.wav\n#EXT-X-ENDLIST\n"),
                        ("concat", f"ffconcat version 1.0\nfile '{root}/secret.wav'\n")):
         x, d = through(body.encode())
-        check(f"a {kind} playlist can't read another file", x["status"] == "failed" and not (d / "audio.flac").exists())
+        check(f"a {kind} playlist can't read another file", x["status"] == "failed" and "not a video" in x["error"] and not (d / "audio.flac").exists())
+    # the format list itself is what refuses them: with the playlist format allowed, the same file is read
+    (root / "list.txt").write_text("ffconcat version 1.0\nfile secret.wav\nduration 4\n"); keep = s.UPLOAD_FORMATS
+    def refused():
+        try: s.probe_upload(root / "list.txt"); return False
+        except ValueError: return True
+    first = refused(); s.UPLOAD_FORMATS = keep + ",concat"; second = refused(); s.UPLOAD_FORMATS = keep
+    check("the allowed-formats list is what stops it", first and not second)
     x = up(b"gone").json()["id"]; (s.job_dir(x) / s.UPLOAD_NAME).unlink(); real_prep(x)
     check("source gone after a crash: says to upload again", s.jobs[x]["status"] == "failed" and "Upload the file again" in s.jobs[x]["error"])
 

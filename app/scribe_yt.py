@@ -1057,7 +1057,8 @@ async def add_upload(request: Request, title: str = "", language: str = "auto", 
     try:
         sha = await receive(request, job_dir(jid) / UPLOAD_NAME, size)
         # an 11-character id like a YouTube one (it goes into the file name); the same file always gets the same id
-        job = new_job("u" + sha[:10], lang, s, e, capped=True, profile=profile, extras=extras, upload=jid,
+        # not capped: its place was counted in reserve_upload(); links added meanwhile must not cost a received file
+        job = new_job("u" + sha[:10], lang, s, e, profile=profile, extras=extras, upload=jid,
                       title=one_line(title, 200) or "Uploaded video")
         kept = True
         return public(job)
@@ -1181,7 +1182,7 @@ def worker_input(jid: str, attempt: int, x_worker_token: str | None = Header(Non
         name = "audio.opus"
     f = job_dir(jid) / name
     if not f.exists():
-        raise HTTPException(410, "The prepared file is missing. Use Run again.")
+        raise HTTPException(410, "The prepared file is missing. " + (UPLOAD_AGAIN if is_upload(job) else "Use Run again."))
     return FileResponse(f, filename=name)
 
 

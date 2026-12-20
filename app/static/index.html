@@ -161,8 +161,9 @@ function pick(f) {
   $("#url").value = "";
   $("#fname").textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1048576))} MB)`;
   $("#title").value = file.name.replace(/[.][^.]{1,5}$/, "").slice(0, 200);
+  $("#title").focus(); $("#title").select();   // the file's own name rarely says what it is
 }
-$("#file").onchange = () => { if ($("#file").files[0]) pick($("#file").files[0]); };
+$("#file").onchange = () => { if (!sending && $("#file").files[0]) pick($("#file").files[0]); };
 $("#unpick").onclick = () => { if (!sending) { pick(null); $("#url").focus(); } };
 // a file dropped anywhere on the page is chosen (and never opened by the browser instead)
 const hasFile = e => [...(e.dataTransfer?.types || [])].includes("Files");
@@ -173,7 +174,9 @@ addEventListener("drop", e => { if (!hasFile(e)) return; e.preventDefault(); if 
 function upload(f, options) {
   return new Promise((done, stop) => {
     const x = sending = new XMLHttpRequest();
+    $("#file").disabled = $("#title").disabled = $("#unpick").disabled = true;
     const show = p => { $("#uptxt").textContent = p < 100 ? `Uploading · ${p}%` : "Uploaded, the server is saving it…";
+      $("#upstop").hidden = p >= 100;   // everything is sent: too late to cancel here (the job list has its own Cancel)
       $("#upbar").setAttribute("aria-valuenow", p); $("#upbar i").style.width = Math.max(2, p) + "%"; };
     show(0); $("#up").hidden = false;
     x.open("POST", "api/upload?" + new URLSearchParams(options));
@@ -187,7 +190,7 @@ function upload(f, options) {
     x.onerror = () => stop(new Error("The upload stopped. Check the connection and that you are still signed in, then try again."));
     x.onabort = () => stop(new Error("Upload cancelled."));
     x.send(f);
-  }).finally(() => { sending = null; $("#up").hidden = true; });
+  }).finally(() => { sending = null; $("#up").hidden = true; $("#file").disabled = $("#title").disabled = $("#unpick").disabled = false; });
 }
 $("#upstop").onclick = () => sending?.abort();
 
