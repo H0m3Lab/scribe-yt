@@ -86,6 +86,7 @@ if (Get-ScheduledTask -TaskName 'Scribe-YT Worker' -ErrorAction SilentlyContinue
   for ($i = 0; $i -lt 20 -and (Get-ScheduledTask -TaskName 'Scribe-YT Worker').State -eq 'Running'; $i++) { Start-Sleep 1 }
   Log 'stopped the Scribe-YT Worker task (run restart.ps1 when this script is done)'
 }
+Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
 Copy-Item -Force (Join-Path $PSScriptRoot '..\worker\*.py') "$root\worker\"
 Copy-Item -Force (Join-Path $PSScriptRoot 'serve-worker.cmd') "$root\"
 & (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root $root -Account $account
@@ -98,5 +99,4 @@ if ($LASTEXITCODE) {
   exit 1
 }
 Log "check: ctranslate2 $check"
-Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
 Log 'DONE'
