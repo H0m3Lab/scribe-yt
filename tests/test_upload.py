@@ -87,7 +87,13 @@ check("browser gone: slots free, half files removed", until(lambda: not s.upload
 s.UPLOAD_IDLE_SECONDS = 0.5
 a = begin(3 << 20, 1000)
 check("stalled upload answered 400, slot free, nothing left", b" 400 " in a.recv(200) and until(lambda: not s.uploads and folders() == before))
-a.close(); s.UPLOAD_IDLE_SECONDS = 60
+a.close(); s.UPLOAD_IDLE_SECONDS, s.UPLOAD_SECONDS = 60, 1.5
+a = begin(3 << 20, 1000); t0 = time.time()
+try:
+    while time.time() - t0 < 6: a.sendall(b"x"); time.sleep(0.2)
+except OSError: pass
+check("a trickle of bytes can't keep a slot", not s.uploads and folders() == before)
+a.close(); s.UPLOAD_SECONDS = 3600
 
 # links added while a file is being received must not cost that file its place
 s.MAX_ACTIVE = 1
@@ -166,6 +172,8 @@ check("upload transcript: no Link, Channel or Uploaded line", f.name == "My reel
 check("upload .json: url null", json.loads(f.with_suffix(".json").read_text(encoding="utf-8"))["url"] is None)
 check("same file, same title: the saved one is reused", run() == f)
 check("same file, better title: its own file", run(title="Better name").name == "Better name [u0123456789].txt")
+run(title="Reel [draft]")
+check("a title that only starts the same is another title", run(title="Reel").name == "Reel [u0123456789].txt")
 f = run(origin="youtube", video_id="dQw4w9WgXcQ", title="Talk")
 check("YouTube transcript keeps its link", "Link: https://www.youtube.com/watch?v=dQw4w9WgXcQ" in f.read_text(encoding="utf-8"))
 
@@ -186,6 +194,13 @@ else:
     x, d = through(make("b.mp4", *V, *A), start="1", end="3")
     wav = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(d / "audio.flac")], capture_output=True, text=True).stdout
     check("Start/End cut an upload too", x["status"] == "ready" and abs(float(wav) - 2) < 0.1)
+    s.shutil.disk_usage = lambda p: type("U", (), {"free": s.DISK_RESERVE // 2})()
+    x = s.new_job("u0000000000", "auto", upload="dddddddddddd", title="t")["id"]; (s.job_dir(x) / s.UPLOAD_NAME).write_bytes((root / "a.mp4").read_bytes())
+    real_prep(x); s.shutil.disk_usage = real_usage
+    check("no room for the audio: plain message, nothing left", s.jobs[x]["status"] == "failed" and "disk space" in s.jobs[x]["error"] and [f.name for f in s.job_dir(x).iterdir()] == ["job.json"])
+    broken = bytearray((root / "a.mp3").read_bytes()); broken[2000::7] = b"\xff" * len(broken[2000::7])
+    x, _ = through(bytes(broken))
+    check("a damaged file ends in an answer, not a stuck job", x["status"] in ("ready", "failed"))
     x, d = through(make("c.mp4", *V))
     check("a video without sound: plain message", x["status"] == "failed" and "no sound" in x["error"] and not (d / s.UPLOAD_NAME).exists())
     x, _ = through(b"hello, not a video " * 100)

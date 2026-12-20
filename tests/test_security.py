@@ -246,10 +246,10 @@ s.update(oj, status="failed")
 seen = {}
 class FakeFF:
     def __init__(self, args, **kw):
-        seen["args"] = args; self.returncode = 0
+        seen["args"] = args; self.returncode = 0; self.stderr = __import__("io").BytesIO(b"")
         Path(args[-1]).write_bytes(b"f" * 5000)
-    def communicate(self, timeout=None):
-        return "", ""
+    def wait(self, timeout=None):
+        return 0
 real_popen = s.subprocess.Popen; s.subprocess.Popen = FakeFF
 try:
     fj = s.new_job(V, "auto")["id"]; srcf = s.job_dir(fj) / "src.webm"; srcf.write_bytes(b"x")

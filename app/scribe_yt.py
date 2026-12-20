@@ -72,6 +72,7 @@ MAX_VTT_BYTES = 20 << 20
 MAX_UPLOAD_MB = int(os.environ.get("SCRIBE_YT_MAX_UPLOAD_MB", "2000"))
 MAX_UPLOADS = 2              # at the same time
 UPLOAD_IDLE_SECONDS = 60     # no data for this long: the upload is given up and its slot is free again
+UPLOAD_SECONDS = 3600        # the whole upload: a trickle of bytes can't keep a slot for ever
 DISK_RESERVE = 2 << 30       # stays free on the data disk (room for the prepared audio too)
 UPLOAD_NAME = "source.upload"
 # Plain media files only. Playlist-like formats (hls, concat, dash...) can make ffmpeg open other files.
@@ -241,8 +242,12 @@ def new_job(vid: str, language: str, start: int | None = None, end: int | None =
         if capped and active >= MAX_ACTIVE:   # counted and added in one step: parallel requests can't pass it
             shutil.rmtree(job_dir(jid), ignore_errors=True)
             raise HTTPException(429, f"{active} videos are already waiting. Try again when some are done.")
+        try:
+            save(job)   # first: a job that could not be written must not stay in the list
+        except OSError:
+            shutil.rmtree(job_dir(jid), ignore_errors=True)
+            raise HTTPException(507, "The server could not save this video (is its disk full?).") from None
         jobs[jid] = job
-        save(job)
     prep_q.put(jid)
     return job
 
@@ -401,23 +406,39 @@ def to_audio(jid: str, src: Path, start: int, length: float, formats: str | None
     formats: the only file formats ffmpeg may read it as (uploads)."""
     dest = job_dir(jid) / "audio.flac"
     seek = ["-ss", str(start)] if start else []
+    need = int(min(length, MAX_HOURS * 3600) * 32_000)   # 16 kHz x 16 bit, the most the audio can take
+    if shutil.disk_usage(JOBS).free - need < DISK_RESERVE // 2:
+        raise RuntimeError("The server does not have enough free disk space to prepare this audio.")
     # -protocol_whitelist file: a crafted "audio" file (playlist) can't make ffmpeg open URLs
     p = subprocess.Popen([FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file",
-                          *(["-format_whitelist", formats] if formats else []), *seek, "-i", str(src), "-t", f"{min(length, MAX_HOURS * 3600):.3f}", "-vn", "-ac", "1", "-ar", "16000",
+                          *(["-format_whitelist", formats] if formats else []), *seek, "-i", str(src), "-t", f"{min(length, MAX_HOURS * 3600):.3f}", "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", "16000",
                           "-c:a", "flac", "-sample_fmt", "s16", str(dest)],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env={"PATH": os.environ.get("PATH", "")})
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env={"PATH": os.environ.get("PATH", "")})
+    tail = bytearray()   # only the end of the messages: a damaged file can produce them without end
+
+    def drain() -> None:
+        while block := p.stderr.read1(65536):
+            tail.extend(block)
+            del tail[:-8192]
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
     try:
-        _, err = p.communicate(timeout=FFMPEG_TIMEOUT)
+        p.wait(timeout=FFMPEG_TIMEOUT)
     except subprocess.TimeoutExpired:
         p.terminate()   # ask first, then force
         try:
-            p.communicate(timeout=10)
+            p.wait(timeout=10)
         except subprocess.TimeoutExpired:
             p.kill()
-            p.communicate()
+            p.wait()
         raise RuntimeError(f"Preparing the audio took longer than {FFMPEG_TIMEOUT // 60} minutes.") from None
+    finally:
+        reader.join(timeout=10)
+        p.stderr.close()
+    err = tail.decode("utf-8", "replace")
     if p.returncode != 0 or not dest.exists():
-        raise RuntimeError("Could not read that audio: " + ((err or "").strip().splitlines() or ["unknown error"])[-1])
+        raise RuntimeError("Could not read that audio: " + (err.strip().splitlines() or ["unknown error"])[-1])
     if dest.stat().st_size < 1000:   # only the FLAC header: nothing was cut out (silence compresses well, so keep it low)
         raise RuntimeError("That part of the video has (almost) no audio.")
     src.unlink(missing_ok=True)
@@ -429,7 +450,7 @@ def probe_upload(src: Path) -> float:
     try:
         p = subprocess.run([FFPROBE, "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", UPLOAD_FORMATS,
                             "-select_streams", "a", "-show_entries", "format=duration:stream=codec_type", "-of", "json", str(src)],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=120,
                            env={"PATH": os.environ.get("PATH", "")})
     except subprocess.TimeoutExpired:
         raise ValueError("Reading this file took too long; it may be damaged.") from None
@@ -828,7 +849,7 @@ async def guard(request: Request, call_next):
     except ValueError:
         too_big = True
     if too_big:
-        return JSONResponse({"detail": "Request is too large."}, status_code=413)
+        return JSONResponse({"detail": "Request is too large."}, status_code=413, headers={"Connection": "close"})
     if worker:
         return await call_next(request)
     login = get_login()
@@ -1023,10 +1044,11 @@ async def receive(request: Request, dest: Path, size: int) -> str:
         digest.update(data)
 
     stream = request.stream().__aiter__()
+    deadline = time.monotonic() + UPLOAD_SECONDS
     with dest.open("xb") as fh:
         while True:
             try:
-                chunk = await asyncio.wait_for(stream.__anext__(), UPLOAD_IDLE_SECONDS)
+                chunk = await asyncio.wait_for(stream.__anext__(), min(UPLOAD_IDLE_SECONDS, max(0.0, deadline - time.monotonic())))
             except StopAsyncIteration:
                 break
             except (asyncio.TimeoutError, ClientDisconnect):

@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
 - Only `POST /api/upload` takes more than 64 KB, and only after the host, header **and login** checks; size, free disk
   space, queue and two-at-a-time limits are checked before the file is read. ffmpeg reads uploads only as plain media
   files (no playlists, which could open other files).
+- Audit before this release: preparing audio checks the free disk space first and keeps only the end of ffmpeg's
+  messages; an upload has an hour in all. `setup-env.ps1` (runs as administrator) no longer uses the user's pip cache,
+  temp folder, proxy or certificate settings, which another program of that user could have changed.
 
 ## [0.3.1] - 2026-12-16
 

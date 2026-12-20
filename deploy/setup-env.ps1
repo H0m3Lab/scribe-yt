@@ -51,6 +51,15 @@ function Log($m) { "$(Get-Date -Format s) $m" | Tee-Object -FilePath $log -Appen
 # PYTHONPATH, PIP_CONFIG_FILE... set there would run code or pick packages as Administrator. Clear them, and run
 # Python isolated (-I: no environment, no user site-packages) and pip --isolated (no config files).
 Get-ChildItem Env: | Where-Object { $_.Name -like 'PYTHON*' -or $_.Name -like 'PIP_*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+# The same for a proxy or certificate setting (it could swap the downloads), pip's cache and the temp folder: both are
+# in the user's own profile. Downloads are never taken from the cache, and temporary files go in the locked folder.
+foreach ($n in 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'SSL_CERT_DIR') {
+  Remove-Item "Env:$n" -ErrorAction SilentlyContinue
+}
+$tmp = "$root\setup-tmp"
+if (Test-Path $tmp) { Remove-Item -Recurse -Force -LiteralPath $tmp }
+New-Item -ItemType Directory $tmp | Out-Null
+$env:TEMP = $tmp; $env:TMP = $tmp
 if (-not (Test-Path "$root\venv\Scripts\python.exe")) {
   Log 'creating venv'
   & 'C:\Program Files\Python312\python.exe' -I -m venv "$root\venv"
@@ -61,7 +70,7 @@ $pins = Join-Path $PSScriptRoot 'worker-constraints.txt'
 if (-not (Test-Path $pins)) { throw "worker-constraints.txt is missing next to setup-env.ps1" }
 function Invoke-Pip {
   $ErrorActionPreference = 'Continue'   # pip writes warnings to stderr; only its exit code counts
-  & $py -I -m pip --isolated -q @args 2>&1 | Out-File -Append $log
+  & $py -I -m pip --isolated --no-cache-dir -q @args 2>&1 | Out-File -Append $log
   if ($LASTEXITCODE) { throw "pip failed (exit code $LASTEXITCODE), see $log" }
 }
 Log 'pip upgrade'
@@ -89,4 +98,5 @@ if ($LASTEXITCODE) {
   exit 1
 }
 Log "check: ctranslate2 $check"
+Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
 Log 'DONE'

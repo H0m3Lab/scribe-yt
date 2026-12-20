@@ -191,7 +191,7 @@ def existing_same(vid: str, text: str, title: str | None = None) -> Path | None:
     if first == "Careful skipped":   # an already checked transcript of the same words is better: reuse that too
         want.add("Careful checked\n" + rest)
     for f in SAVE_DIR.glob(f"*[[]{vid}[]]*.txt"):
-        if title is not None and not f.name.startswith(f"{safe_title(title)} ["):
+        if title is not None and not f.name.startswith(f"{safe_title(title)} [{vid}]"):
             continue
         try:   # a file someone saved in another encoding, or a huge one, is simply not the same text
             if f.is_file() and f.stat().st_size <= MAX_EXISTING_BYTES and same_key(f.read_text(encoding="utf-8")) in want:
