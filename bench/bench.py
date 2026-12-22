@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+# Windows finds the CUDA libraries (pip packages) only when their folders are added before faster-whisper loads.
 for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")):
     os.add_dll_directory(d)
     os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
@@ -20,11 +21,13 @@ for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*
 from faster_whisper import BatchedInferencePipeline, WhisperModel  # noqa: E402
 from faster_whisper.utils import download_model  # noqa: E402
 
+# Model name -> Hugging Face repository and commit (None = the newest one).
 REPOS = {"large-v3-turbo": ("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"),
          "large-v3": ("Systran/faster-whisper-large-v3", None),
          "distil-large-v3.5": ("distil-whisper/distil-large-v3.5-ct2", None)}
 
 
+# Graphics memory in use, in MB; -1 when nvidia-smi fails.
 def gpu_used() -> int:
     try:
         return int(subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
@@ -40,6 +43,7 @@ def main() -> None:
     peak = [base]
     stop = threading.Event()
 
+    # Samples the memory twice a second to find the peak.
     def watch():
         while not stop.wait(0.5):
             peak[0] = max(peak[0], gpu_used())

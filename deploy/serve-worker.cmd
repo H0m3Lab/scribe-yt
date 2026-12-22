@@ -6,5 +6,5 @@ rem a line like PYTHONPATH=... never reaches Python. Save worker.env without a B
 for /f "usebackq tokens=1,* delims==" %%a in (`findstr /r /b /c:"SCRIBE_YT_[A-Z0-9_]*=" "C:\Scribe-YT\worker.env"`) do set "%%a=%%b"
 set SCRIBE_YT_ROOT=C:\Scribe-YT
 cd /d C:\Scribe-YT\worker
-rem -E: ignore PYTHON* variables, -s: no per-user site-packages
+rem -E: ignore PYTHON* variables, -s: no per-user site-packages, -u: the log is written line by line
 C:\Scribe-YT\venv\Scripts\python.exe -E -s -u worker.py >> C:\Scribe-YT\worker.log 2>&1

@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(sys.argv[1])
+# Clip -> the part of the video (seconds) it was cut from; only captions inside it are compared.
 WINDOW = {"ted": (0, 700), "ted_snr10": (0, 700), "ted_snr5": (0, 700), "romans": (0, 600), "sproul": (0, 1200)}
 FILLERS = {"um", "uh", "ah", "er", "hmm", "mm", "mhm", "uhm", "oh"}
 BOOKS = set("""genesis exodus leviticus numbers deuteronomy joshua judges ruth samuel kings chronicles ezra nehemiah esther job
@@ -31,6 +32,8 @@ def num(n: int) -> str:
     return str(n)
 
 
+# Text -> comparable words: no speaker labels, sound notes or punctuation, numbers spelled out, fillers dropped. Applied
+# to captions and transcripts alike, so only real differences count.
 def words(text: str, keep_case: bool = False) -> list[str]:
     text = html.unescape(text).replace("\xa0", " ")
     text = re.sub(r"\b[A-Z][A-Z.\- ]{1,30}:(?!\d)", " ", text)   # speaker labels like "SPROUL:"
@@ -48,6 +51,7 @@ def words(text: str, keep_case: bool = False) -> list[str]:
     return out
 
 
+# Caption lines with their start time, from lo up to (not including) hi.
 def vtt(path: Path, lo: float, hi: float) -> list[tuple[float, str]]:
     cues, t = [], None
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -96,6 +100,7 @@ def align(ref: list[str], hyp: list[str]):
     return ops[::-1]
 
 
+# How often at least min_len words in a row were inserted (made-up text) or deleted (a skipped passage).
 def runs(ops, kind: str, min_len: int = 4) -> int:
     count = n = 0
     for op, *_ in ops + [("end", None, None)]:
@@ -121,6 +126,7 @@ def hyp_words(run: dict):
     return out
 
 
+# --- Score every finished run: word error rate, names, Bible books, word times, confidence
 results, rows = {}, []
 for f in sorted((ROOT / "out").glob("*.json")):
     clip, cfg = f.stem.split("__")
@@ -197,6 +203,7 @@ for clip in WINDOW:
     agree[clip] = {"ref_words": len(sa), "both_right": both, "disagree": len(dis), "turbo_right_in_disagree": sum(1 for i in dis if sa[i]),
                    "both_wrong": neither}
 
+# --- Print the tables and write results.json
 cols = ["clip", "cfg", "wer", "sub", "dele", "ins", "ins_runs", "del_runs", "names", "books", "t_med", "t_p90", "low_prec",
         "low_recall", "low_share", "rtf", "wall", "gpu", "segs", "lowconf_segs"]
 print("\t".join(cols))

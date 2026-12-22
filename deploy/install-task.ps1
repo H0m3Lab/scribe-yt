@@ -8,6 +8,8 @@ $account = "$env:COMPUTERNAME\$User"
 if (-not (Test-Path 'C:\Scribe-YT\worker.env')) { throw 'Create C:\Scribe-YT\worker.env first (SCRIBE_YT_URL + SCRIBE_YT_WORKER_TOKEN).' }
 # the token file (worker account: read only) and the folder (worker account writes only work\, models\, worker.log)
 & (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root 'C:\Scribe-YT' -Account $account
+# --- The boot task: no time limit, up to 3 restarts a minute apart, and no admin rights for the worker.
+# S4U = it runs without anyone signed in and without a stored password.
 $act  = New-ScheduledTaskAction -Execute 'C:\Scribe-YT\serve-worker.cmd'
 $trig = New-ScheduledTaskTrigger -AtStartup
 $prin = New-ScheduledTaskPrincipal -UserId $account -LogonType S4U -RunLevel Limited

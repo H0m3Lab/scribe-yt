@@ -9,12 +9,14 @@ sys.argv = [sys.argv[0], str(B / "data")]
 import score as s  # noqa: E402  (scores data/ again on import; fine)
 import quality as q  # noqa: E402
 
+# One segment per line, as transcribe.py writes them.
 def load(p):
     segs = []
     for line in Path(p).read_text(encoding="utf-8").splitlines():
         segs.append(json.loads(line))
     return segs
 
+# (word error rate in percent, missed words) of one clip against its human captions.
 def wer(clip, segs):
     lo, hi = s.WINDOW[clip]
     cues = s.vtt(next((B / "data" / clip).glob("*.vtt")), lo, hi)
@@ -34,6 +36,7 @@ for clip in ["ted", "romans", "sproul", "ted_snr10", "ted_snr5", "sermon"]:
     mins = (main[-1]["end"] - main[0]["start"]) / 60
     std = q.build(main)[1]
     car = q.build(main, chk)[1] if chk else []
+    # the same word at the end of one piece and the start of the next, with overlapping times = heard twice
     dup = sum(1 for a, b in zip(main, main[1:]) if a.get("words") and b.get("words")
               and a["words"][-1][2].strip().lower() == b["words"][0][2].strip().lower() and a["words"][-1][1] > b["words"][0][0])
     meta = lambda t: json.loads((B / "gate" / f"{clip}__{t}.meta").read_text()).get("wall") if (B / "gate" / f"{clip}__{t}.meta").exists() else None

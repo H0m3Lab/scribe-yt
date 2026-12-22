@@ -69,10 +69,12 @@
   <footer id="foot"></footer>
 </main>
 <script>
+// --- Helpers. esc(): titles and errors come from outside, so everything put into HTML goes through it.
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ACTIVE = ["queued","prep","ready","working"];
 const BS = String.fromCharCode(92);
+// "Scribe-YT/a.txt" -> "MyDrive \ Scribe-YT \ a.txt", the way Windows shows it
 const mdPath = p => ["MyDrive", ...p.split("/")].join(" " + BS + " ");
 // the same time rule as the server (parse_time): 90, 1:30 or 1:02:30; minutes and seconds up to 59
 function parseTime(t) {
@@ -88,6 +90,7 @@ const part = j => j.start == null && j.end == null ? "" :
   `Section ${j.start != null ? clock(j.start) : "start"}–${j.end != null ? clock(j.end) : "end"}`;
 const len = s => !s ? "" : s >= 3600 ? `${Math.floor(s/3600)} h ${Math.round(s%3600/60)} min` : `${Math.round(s/60)} min`;
 
+// Every call sends X-Scribe-YT: the server refuses changes without it (CSRF, see guard in scribe_yt.py).
 async function api(path, opts = {}) {
   const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Scribe-YT": "1"}});
   if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }  // session ended: sign in again
@@ -101,6 +104,7 @@ document.querySelector("#signout").onclick = async () => {
   location.href = "login";
 };
 
+// --- Running videos. Cancel is offered only while nobody is working on the video.
 function render(list) {
   if (!list.length) { $("#jobs").innerHTML = '<div class="card empty">Nothing running. Paste a link or choose a file above.</div>'; return; }
   $("#jobs").innerHTML = list.map(j => {
@@ -127,6 +131,7 @@ function note(text, cls) {   // text goes in as HTML: every caller passes esc()-
   $("#notes").prepend(d); setTimeout(() => d.remove(), 60000);
 }
 
+// --- Polling: every 2 seconds; the list is redrawn only when something changed.
 let lastKey = "";
 async function refresh() {
   if (document.hidden) return;   // no polling while the tab is in the background
@@ -194,6 +199,7 @@ function upload(f, options) {
 }
 $("#upstop").onclick = () => sending?.abort();
 
+// --- Send the form: check the fields, then upload the file or add the link. An error puts the cursor in its field.
 $("#f").onsubmit = async e => {
   e.preventDefault(); $("#msg").textContent = "";
   ["#url", "#start", "#end"].forEach(f => $(f).removeAttribute("aria-invalid"));
@@ -220,11 +226,13 @@ $("#f").onsubmit = async e => {
 // a field marked wrong is unmarked as soon as it is changed
 ["#url", "#start", "#end"].forEach(f => $(f).addEventListener("input", () => $(f).removeAttribute("aria-invalid")));
 
+// --- Cancel
 $("#jobs").onclick = async e => {
   const id = e.target.dataset?.id; if (!id) return;
   try { watching.delete(id); await api(`api/jobs/${id}`, {method:"DELETE"}); refresh(); } catch (err) { $("#msg").textContent = err.message; }
 };
 
+// --- Footer, the dot that shows whether the GPU PC is on, and the upload size limit
 async function status() {
   if (document.hidden) return;
   try {

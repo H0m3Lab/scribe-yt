@@ -7,6 +7,10 @@ Runs at boot on the GPU PC. Settings (environment, set in serve-worker.cmd / wor
   SCRIBE_YT_MODEL, SCRIBE_YT_MODEL_REVISION, SCRIBE_YT_GPU_MIN_FREE_MB, SCRIBE_YT_GPU_WAIT_SECONDS, SCRIBE_YT_KEEP_FAILED_DAYS,
   SCRIBE_YT_CHECK_MODEL, SCRIBE_YT_CHECK_REVISION, SCRIBE_YT_CHECK_MIN_FREE_MB (the Careful profile's second pass)
 Only outgoing connections; nothing listens on this PC.
+
+Started by serve-worker.cmd (boot task). Reads and writes: work\<job id> (temporary), models\, SCRIBE_YT_SAVE_DIR.
+Runs: transcribe.py (speech-to-text) and nvidia-smi. Text layout: transcript.py; places to check: quality.py.
+Not trusted: the audio and its words, titles, and the server's answers as far as they name files (checked in run_job).
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ import requests
 import quality
 import transcript
 
+# --- Settings
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SCRIBE_YT_ROOT", HERE.parent))
 WORK = ROOT / "work"
@@ -52,24 +57,28 @@ HEARTBEAT_SECONDS = 20   # progress + lease renewal (the percent on the page)
 STALL_SECONDS = 1200   # GPU: no new text for this long (model loaded) = the speech-to-text is stuck
 STALL_SECONDS_CPU = 3600   # the processor needs about real time, so 20 minutes of music or silence is normal there
 LOAD_SECONDS = 1800    # first run downloads the model (~1.6 GB)
+# The server's answers name files on this PC, so ids are checked here again.
 JOB_ID = re.compile(r"^[a-f0-9]{12}\Z")
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}\Z")
 LANG = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?\Z")
 MAX_INPUT_BYTES = 800 << 20   # FLAC 16 kHz mono is at most ~115 MB per hour (6 h limit)
 MAX_CAPTION_BYTES = 20 << 20  # captions are read into memory whole
 MAX_EXISTING_BYTES = 50 << 20
+# Names Windows keeps for devices; a file can't have them, with or without an extension.
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 # protocol 2 = knows sections (start/end); 3 = profiles, extra files, word times (0.3.0): the server gives jobs
 # only to workers that know what they ask for; 4 = uploaded files, which have no link (0.4.0)
 H = {"X-Worker-Token": TOKEN, "X-Worker-Device": socket.gethostname(), "X-Worker-Protocol": "4"}
 
 
+# --- Small helpers
 def log(msg: str) -> None:
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
 def api(method: str, path: str, **kw) -> requests.Response:
-    """Every call carries the token: HTTPS only, and never follow a redirect somewhere else."""
+    """Every call carries the token: HTTPS only, and never follow a redirect somewhere else.
+    Proven: tests/test_worker.py "F-07 redirect from the server is an error"."""
     kw.setdefault("timeout", 60)
     r = requests.request(method, f"{URL}{path}", headers=H, allow_redirects=False, **kw)
     if 300 <= r.status_code < 400:   # raise_for_status() lets these through: a login page is not a success
@@ -78,6 +87,7 @@ def api(method: str, path: str, **kw) -> requests.Response:
     return r
 
 
+# Free graphics memory in MB. 0 when nvidia-smi fails, which sends the job to the processor in the end.
 def gpu_free_mb() -> int:
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
@@ -99,7 +109,8 @@ CHILD_ENV_PREFIXES = ("CUDA_", "CT2_")
 
 
 def child_env() -> dict:
-    """Environment for child processes: only CHILD_ENV_KEYS / CHILD_ENV_PREFIXES, never the worker token."""
+    """Environment for child processes: only CHILD_ENV_KEYS / CHILD_ENV_PREFIXES, never the worker token.
+    Proven: tests/test_worker.py "child env is an allow-list" and "a real child process can't see the token"."""
     return {k: v for k, v in os.environ.items()
             if (k.upper() in CHILD_ENV_KEYS or k.upper().startswith(CHILD_ENV_PREFIXES)) and not k.startswith("SCRIBE_YT_")}
 
@@ -118,6 +129,7 @@ def progress(job: dict, stage: str, device: str = "", percent: float | None = No
     return True
 
 
+# Other programs share the graphics card: wait up to GPU_WAIT_SECONDS for free memory, then use the processor.
 def pick_device(job: dict) -> str:
     deadline = time.time() + GPU_WAIT_SECONDS
     while gpu_free_mb() < GPU_MIN_FREE_MB:
@@ -129,6 +141,7 @@ def pick_device(job: dict) -> str:
     return "cuda"
 
 
+# --- File names and saving
 def safe_title(title: str) -> str:
     """A title that is a valid Windows file name: no control or reserved characters, no reserved device name, no
     trailing dots/spaces, at most 100 characters (room for ' [id] (n).txt' and the hidden partial name)."""
@@ -152,6 +165,7 @@ def dots(seconds: int) -> str:
     return transcript.clock(seconds).replace(":", ".")
 
 
+# "Title [video id].txt", with the times added when only a part was transcribed.
 def file_name(job: dict) -> str:
     vid, (start, end) = job.get("video_id"), section(job)
     part = ""
@@ -176,7 +190,8 @@ def same_key(text: str) -> str:
     prof = next((ln[9:] for ln in head if ln.startswith("Profile: ")), None)
     if prof is None:
         return "\n".join(line for line in text.splitlines() if not line.startswith("Made: "))
-    # a checked Careful transcript never reuses one whose check pass was skipped (or the other way round)
+    # a checked Careful transcript never reuses one whose check pass was skipped, so the two get different keys (the
+    # other way round is fine: existing_same() lets a skipped one reuse a checked one)
     kind = prof.split(" ")[0] + (" skipped" if "skipped" in prof else " checked" if prof.startswith("Careful") else "")
     sec = next((ln for ln in head if ln.startswith("Section: ")), "Section: whole video")
     return kind + "\n" + sec + "\n" + quality.strip_marks(text[m.start():] if m else "")
@@ -224,7 +239,8 @@ def hide(path: Path) -> None:
 def place(name: str, text: str, also: tuple[str, ...] = ()) -> Path:
     """Write the transcript into the save folder. Never overwrites (adds (2), (3)...), and the synced folder never
     sees a half-written file: it is written under a hidden temporary name first, then renamed. also: extensions of
-    extra files that will get the same name (.json...): a number is used only when all of those names are free too."""
+    extra files that will get the same name (.json...): a number is used only when all of those names are free too.
+    Proven: tests/test_worker.py "place never overwrites" and "F-14 planted partial file untouched, transcript saved"."""
     SAVE_DIR.mkdir(parents=True, exist_ok=True)
     root = SAVE_DIR.resolve()
     stem, suffix = name.rsplit(".", 1)
@@ -276,6 +292,7 @@ def write_new(dest: Path, text: str) -> bool:
             os.remove(tmp)
 
 
+# --- Speech-to-text (transcribe.py in a child process)
 def read_segments(path: Path) -> list[dict]:
     """The pieces transcribe.py streamed (one JSON object per line); a broken line is skipped."""
     out = []
@@ -414,6 +431,7 @@ def on_video_clock(segs: list[dict], job: dict) -> list[dict]:
     return out
 
 
+# --- Header lines that say how the transcript was made
 def settings_line(job: dict, careful_ran: bool) -> str:
     base = f"{MODEL}, beam 5, speech detection {VAD_THRESHOLD:g} / {VAD_PAD_MS} ms padding, word times"
     return base + (f"; check pass {CHECK_MODEL}" if careful_ran else "")
@@ -433,6 +451,8 @@ def job_options(job: dict) -> None:
     job["extras"] = job.get("extras") is True
 
 
+# --- One job from claim to report. An error before the transcript is saved ends in a fail report; after that the job is
+# only retried, never marked failed by the worker.
 def run_job(job: dict) -> None:
     jid, vid = str(job.get("id")), str(job.get("video_id"))
     # the server is trusted (token), but its answers still name files on this PC: check them
@@ -522,6 +542,7 @@ def run_job(job: dict) -> None:
             pass
 
 
+# Seconds -> 01:02:03,456 (.srt) or 01:02:03.456 (.vtt).
 def srt_time(t: float, sep: str = ",") -> str:
     ms = max(0, int(round(t * 1000)))
     return f"{ms // 3600000:02d}:{ms % 3600000 // 60000:02d}:{ms % 60000 // 1000:02d}{sep}{ms % 1000:03d}"
@@ -599,7 +620,8 @@ def report_saved(job: dict, dest: Path, language: str, dev: str, note: str = "")
 
 def clean_work() -> None:
     """Remove the work folders of videos that failed more than KEEP_FAILED_DAYS ago, and hidden partial files in
-    the save folder older than an hour (left by a crash or power cut mid-save). Only touches names this app makes."""
+    the save folder older than an hour (left by a crash or power cut mid-save). Only touches names this app makes.
+    Proven: tests/test_worker.py "old half-written file removed, a fresh one and the owner's files stay"."""
     now = time.time()
     if KEEP_FAILED_DAYS > 0:
         for d in WORK.iterdir():
@@ -620,6 +642,9 @@ def clean_work() -> None:
                 log(f"could not remove {f}: {e}")
 
 
+# --- Main loop: ask for a job every 5 seconds, wait longer (up to 2 minutes) while the server can't be reached.
+# Refuses to start with a plain http address: the token would travel readable.
+# Proven: tests/test_worker.py "plain http server address refused".
 def main() -> None:
     if not URL.startswith("https://") or not TOKEN:
         sys.exit("SCRIBE_YT_URL must be an https:// address and SCRIBE_YT_WORKER_TOKEN must be set (worker.env).")

@@ -12,6 +12,13 @@ Runs all the time (Docker on the main server). Flow of one video:
   failed
 YouTube's automatic captions are never used: they have no punctuation and many mistakes. The GPU worker does
 speech-to-text instead (faster-whisper), which takes about a minute per hour of video.
+
+How it fits together
+  Called by: browsers (web page + JSON API) and the GPU worker (/api/worker/*). uvicorn runs this file.
+  Reads and writes: only /data (jobs/<id>/: job.json and the files being prepared; login.json).
+  Talks to: YouTube, through yt-dlp and (caption files) urllib.
+  Runs: ffmpeg and ffprobe; yt-dlp itself starts deno for YouTube's JavaScript, and ffmpeg for some formats.
+  Not trusted: everything a browser sends, uploaded files, and all that comes from YouTube (titles, captions, audio).
 """
 from __future__ import annotations
 
@@ -48,6 +55,7 @@ except ImportError:      # in the repository: one copy, shared with the worker
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "worker"))
     import transcript
 
+# --- Settings: read from the environment once, at start. README has the table.
 VERSION = "0.4.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SCRIBE_YT_DATA", "/data"))
@@ -93,12 +101,16 @@ CAPTION_MIN_WORDS_PER_MIN = 20
 ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("SCRIBE_YT_ALLOWED_HOSTS", "").split(",") if h.strip()}
 # Reverse proxies (IPs or networks, comma-separated) whose X-Forwarded-Proto header is believed. Default none.
 TRUSTED_PROXIES_RAW = os.environ.get("SCRIBE_YT_TRUSTED_PROXIES", "")
+# Ids become folder names and part of web addresses, so the whole text must match. \Z and not $: $ would also accept
+# a line break at the end. Proven: tests/test_audit.py "F-09 JOB_ID/LANG/TIME refuse a trailing newline".
 JOB_ID = re.compile(r"^[a-f0-9]{12}\Z")
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}\Z")
 LANG = re.compile(r"^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})?)\Z")
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"}
 ACTIVE = ("queued", "prep", "ready", "working")
 
+# --- Shared state. `jobs` is the list in memory, job.json on disk is the copy that survives a restart.
+# `lock` guards both. prep_q holds the ids waiting for preparation. worker_seen = the GPU PC's last call.
 JOBS.mkdir(parents=True, exist_ok=True)
 jobs: dict[str, dict] = {}
 lock = threading.Lock()
@@ -111,7 +123,8 @@ worker_seen = {"at": 0.0, "device": None, "protocol": None}
 def video_id(url: str) -> str | None:
     """The 11-character video id of a YouTube video link, or None for anything else (other sites, playlists
     without a video, channels, look-alike host names). The server only ever fetches
-    https://www.youtube.com/watch?v=<id> rebuilt from this id, never the pasted text itself."""
+    https://www.youtube.com/watch?v=<id> rebuilt from this id, never the pasted text itself.
+    Proven: tests/test_security.py "video_id ..." cases and "good link accepted, stored as the rebuilt URL"."""
     try:
         parts = urlsplit(url.strip())
         host = (parts.hostname or "").lower().rstrip(".")
@@ -168,6 +181,7 @@ def job_dir(jid: str) -> Path:
     return JOBS / jid
 
 
+# Write job.json under a temporary name first: a crash never leaves a half-written record.
 def save(job: dict) -> None:
     p = job_dir(job["id"]) / "job.json"
     tmp = p.with_suffix(".tmp")
@@ -175,6 +189,7 @@ def save(job: dict) -> None:
     tmp.replace(p)
 
 
+# Change some fields and save. Does nothing when the job was deleted meanwhile.
 def update(jid: str, **kw) -> None:
     with lock:
         job = jobs.get(jid)
@@ -197,6 +212,8 @@ def clear_files(jid: str, keep: str | None = None) -> None:
                 f.unlink(missing_ok=True)
 
 
+# At start: read every job folder back in, and bring each job to a state it can go on from. Damaged records are skipped.
+# Proven: tests/test_security.py "damaged job record skipped, orphan download folder removed".
 def load_jobs() -> None:
     for d in sorted(JOBS.iterdir()):
         f = d / "job.json"
@@ -259,6 +276,7 @@ def fail_locked(job: dict, msg: str) -> None:
     save(job)
 
 
+# Mark a job failed, for callers that do not hold the lock.
 def fail(jid: str, msg: str) -> None:
     with lock:
         job = jobs.get(jid)
@@ -292,6 +310,7 @@ def friendly(e: Exception) -> str:
     return f"YouTube refused or changed something: {msg[:300]}. If every link fails like this, Scribe-YT needs an update (newer yt-dlp)."
 
 
+# yt-dlp settings for one job. Everything it downloads goes into the job folder, and it keeps no cache.
 def ydl_opts(jid: str) -> dict:
     d = job_dir(jid)
     # The Python API reads no config files and loads no cookies. Only the YouTube extractors: the generic one
@@ -330,6 +349,8 @@ def youtube_https(url: str) -> bool:
             and (host == "youtube.com" or host.endswith(".youtube.com")))
 
 
+# A redirect could lead to an internal address, so none is followed.
+# Proven: tests/test_audit.py "F-02 redirect is refused, its target never requested".
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("YouTube sent the captions from another address; not used.")
@@ -409,7 +430,9 @@ def to_audio(jid: str, src: Path, start: int, length: float, formats: str | None
     need = int(min(length, MAX_HOURS * 3600) * 32_000)   # 16 kHz x 16 bit, the most the audio can take
     if shutil.disk_usage(JOBS).free - need < DISK_RESERVE // 2:
         raise RuntimeError("The server does not have enough free disk space to prepare this audio.")
-    # -protocol_whitelist file: a crafted "audio" file (playlist) can't make ffmpeg open URLs
+    # -protocol_whitelist file: a crafted "audio" file (playlist) can't make ffmpeg open URLs (the option itself is
+    # checked in tests/test_security.py; an attack over the network is untested). For uploads the format list also
+    # stops playlists of local files. Proven: tests/test_upload.py "a hls playlist can't read another file".
     p = subprocess.Popen([FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file",
                           *(["-format_whitelist", formats] if formats else []), *seek, "-i", str(src), "-t", f"{min(length, MAX_HOURS * 3600):.3f}", "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", "16000",
                           "-c:a", "flac", "-sample_fmt", "s16", str(dest)],
@@ -484,6 +507,7 @@ def prep_upload(jid: str, job: dict) -> None:
     audio_ready(jid, job)
 
 
+# Hand the job over: from now on the worker may claim it.
 def audio_ready(jid: str, job: dict) -> None:
     update(jid, kind="audio", source="speech-to-text", status="ready",
            stage=f"Waiting for {WORKER_NAME} (speech-to-text, about "
@@ -501,6 +525,8 @@ def take_for_prep(jid: str) -> dict | None:
     return job
 
 
+# Everything the server does for one job. Uploads go to prep_upload(). For a link: read the details, check them, then
+# use the creator's captions (only when switched on) or download the audio. Any error ends in 'failed' with a message.
 def prep(jid: str) -> None:
     job = take_for_prep(jid)
     if job is None:
@@ -563,6 +589,8 @@ def prep(jid: str) -> None:
         fail(jid, str(e).replace("ERROR: ", "").strip() or e.__class__.__name__)
 
 
+# ---------- background threads (started at the end of this file) ----------
+# One job at a time: a long download holds up the ones behind it.
 def prep_loop() -> None:
     while True:
         jid = prep_q.get()
@@ -581,6 +609,9 @@ def housekeeping_loop() -> None:
             print(f"housekeeping: {e}", flush=True)
 
 
+# Every minute: take a job back from a worker whose lease ran out (failed after MAX_ATTEMPTS), and drop history older
+# than KEEP_DAYS. Only the server's own record goes, never a saved transcript.
+# Proven: tests/test_audit.py "F-12 housekeeping never fails a finished job".
 def housekeeping() -> None:
     now = time.time()
     with lock:
@@ -620,12 +651,15 @@ fails: dict[str, tuple[int, float]] = {}  # client address -> (sign-in attempts,
 fails_lock = threading.Lock()
 
 
+# PBKDF2 with a random salt. Stored as algorithm$iterations$salt$hash, so the iteration count can be raised later.
+# Proven: tests/test_login.py "password stored only as PBKDF2 hash".
 def hash_pw(pw: str, salt: bytes | None = None, iterations: int = PBKDF2_ITER) -> str:
     salt = salt if salt is not None else secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, iterations)
     return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
 
 
+# Hash the typed password with the stored salt and compare in constant time.
 def check_pw(pw: str, stored: str) -> bool:
     try:
         algo, iterations, salt, _ = stored.split("$")
@@ -682,10 +716,12 @@ def end_all_sessions() -> None:
         tmp.unlink(missing_ok=True)
 
 
+# Forget the login. Old cookies stop working too, because the key that signed them is gone.
 def reset_login() -> None:
     LOGIN_FILE.unlink(missing_ok=True)
 
 
+# Cookie value: base64 of "user|expiry|signature". The user can read it but not change it.
 def make_session(user: str, key: str, days: int = SESSION_DAYS) -> str:
     msg = f"{user}|{int(time.time()) + days * 86400}"
     sig = hmac.new(bytes.fromhex(key), msg.encode(), hashlib.sha256).hexdigest()
@@ -770,6 +806,8 @@ def scheme(request: Request) -> str:
     return "http"
 
 
+# The paths that work without a login. Keep this list short; every other path needs the session cookie. The /fonts/
+# prefix is safe only because guard() refuses ".." first. Proven: tests/test_audit.py "F-06 GET ... without login".
 def is_public(path: str) -> bool:
     return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css",
                     "/logo.svg", "/apple-touch-icon.png") \
@@ -779,9 +817,12 @@ def is_public(path: str) -> bool:
 
 
 # ---------- web ----------
+# No /docs or /openapi.json: they would show the API without a login.
+# Proven: tests/test_security.py "no /openapi.json".
 app = FastAPI(title="Scribe-YT", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# A Host header is a name or address with at most a port. Anything after that is refused, not cut off.
 HOST_V6 = re.compile(r"\[([0-9a-f:.]+)\](?::\d{1,5})?\Z")
 HOST_NAME = re.compile(r"([a-z0-9._-]+)(?::\d{1,5})?\Z")
 
@@ -872,6 +913,8 @@ def headers(resp):
     return resp
 
 
+# --- Checks shared by the job routes
+# What the page sends for a link. Uploads send the same options in the address (add_upload).
 class UrlJob(BaseModel):
     url: str
     language: str = "auto"
@@ -881,6 +924,8 @@ class UrlJob(BaseModel):
     extras: bool = False        # also save .json, .srt and .vtt
 
 
+# 'auto' or a language code. It ends up as an argument of the speech-to-text program, so nothing else passes.
+# Proven: tests/test_security.py "bad language refused -> 400".
 def check_language(lang: str) -> str:
     lang = (lang or "auto").strip()
     if not LANG.match(lang):
@@ -888,6 +933,7 @@ def check_language(lang: str) -> str:
     return lang
 
 
+# A job as the page sees it, without the lease time.
 def public(job: dict) -> dict:
     return {k: v for k, v in job.items() if k != "lease"}
 
@@ -912,6 +958,9 @@ class Credentials(BaseModel):
     password2: str = ""
 
 
+# Set (or with max_age 0, clear) the session cookie. HttpOnly: page scripts can't read it. SameSite=strict: other
+# sites can't use it. Secure when the page came over https, so it never travels over plain http.
+# Proven: tests/test_login.py "cookie HttpOnly + SameSite=strict".
 def session_cookie(response: JSONResponse, request: Request, value: str, max_age: int) -> None:
     secure = scheme(request) == "https"
     response.set_cookie(COOKIE, value, max_age=max_age, path="/", httponly=True, samesite="strict", secure=secure)
@@ -948,6 +997,8 @@ def setup(body: Credentials, request: Request):
     return r
 
 
+# Sign in. The attempt is counted before the password is checked. Proven: tests/test_login.py
+# "11th attempt blocked even with the right password -> 429".
 @app.post("/api/login")
 def login(body: Credentials, request: Request):
     current = get_login()
@@ -976,6 +1027,8 @@ def logout(request: Request):
     return r
 
 
+# ---------- job routes (login needed, checked in guard) ----------
+# All jobs, newest first. The page and the History page both read this.
 @app.get("/api/jobs")
 def list_jobs():
     with lock:
@@ -1000,6 +1053,7 @@ def check_options(language: str, start_text: str, end_text: str, profile: str) -
     return lang, start or None, end
 
 
+# Add a YouTube link. The real title replaces "Fetching title" once the details are read.
 @app.post("/api/jobs")
 def add_url(body: UrlJob):
     vid = video_id(body.url)
@@ -1013,7 +1067,8 @@ def add_url(body: UrlJob):
 
 def reserve_upload(size: int) -> str:
     """Every limit, checked before a byte of the file is read; returns the id of a fresh job folder. The folder has no
-    job.json until the file is complete, so load_jobs() removes it if the server stops halfway."""
+    job.json until the file is complete, so load_jobs() removes it if the server stops halfway.
+    Proven: tests/test_upload.py "none of these left a folder or a job" and "restart: a half-received file is removed"."""
     if size <= 0:
         raise HTTPException(400, "That file is empty.")
     if size > MAX_UPLOAD_MB << 20:
@@ -1091,12 +1146,16 @@ async def add_upload(request: Request, title: str = "", language: str = "auto", 
             shutil.rmtree(job_dir(jid), ignore_errors=True)
 
 
+# Find a job by id, or 404. The pattern check keeps "../" out of folder names.
+# Proven: tests/test_security.py "bad job id never reaches a job folder".
 def get_job(jid: str) -> dict:
     if not JOB_ID.match(jid) or jid not in jobs:
         raise HTTPException(404, "No such job.")
     return jobs[jid]
 
 
+# Run again = a new job with the same video and options. The history record is checked like new input, because it may
+# come from an older version.
 @app.post("/api/jobs/{jid}/rerun")
 def rerun(jid: str):
     job = get_job(jid)
@@ -1142,11 +1201,15 @@ def claimed(jid: str, attempt: int, finishing: bool = False) -> dict:
     return job
 
 
+# The worker's shared secret. No token set on the server = nobody gets in. Compared in constant time.
+# Proven: tests/test_security.py "worker route bad token -> 401".
 def worker_auth(token: str | None) -> None:
     if not WORKER_TOKEN or not token or not secrets.compare_digest(token.encode("utf-8", "replace"), WORKER_TOKEN.encode()):
         raise HTTPException(401, "Bad worker token.")
 
 
+# The worker asks for work every few seconds; this also shows it is online. Hands out the oldest ready job it can handle,
+# with a lease and a new attempt number.
 @app.post("/api/worker/next")
 def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str | None = Header(None),
                 x_worker_protocol: str | None = Header(None)):
@@ -1176,6 +1239,7 @@ def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str 
                     "extras": job.get("extras") is True}}
 
 
+# A sign of life with a line and a percentage for the page. Renews the lease.
 @app.post("/api/worker/jobs/{jid}/progress")
 def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), percent: str = Form(""),
                     attempt: int = Form(...), x_worker_token: str | None = Header(None)):
@@ -1226,6 +1290,7 @@ def worker_result(jid: str, saved: str = Form(...), language: str = Form(""), de
     return {"ok": True}
 
 
+# The worker gave up on this job; its message goes to the page.
 @app.post("/api/worker/jobs/{jid}/fail")
 def worker_fail(jid: str, error: str = Form(...), attempt: int = Form(...),
                 x_worker_token: str | None = Header(None)):
@@ -1246,6 +1311,8 @@ if __name__ == "__main__":
         sys.exit(0)
     sys.exit("Usage: python scribe_yt.py reset-login   (the server runs with: uvicorn scribe_yt:app)")
 
+# ---------- start (uvicorn imports this file) ----------
+# The static files are mounted last, so they never hide an API route.
 load_jobs()
 for target in (prep_loop, housekeeping_loop):
     threading.Thread(target=target, daemon=True, name=target.__name__).start()

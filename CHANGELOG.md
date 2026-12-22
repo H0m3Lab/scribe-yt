@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Docs
+- Plain-English code comments, section by section (no code changes).
+
 ## [0.4.0] - 2026-12-20
 
 ### Added

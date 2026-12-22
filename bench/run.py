@@ -1,5 +1,6 @@
 """Run every benchmark config on every clip, one at a time, skipping finished ones (resumable).
-Waits while the graphics card is busy (other apps and the real Scribe-YT worker come first)."""
+Waits while the graphics card is busy (other apps and the real Scribe-YT worker come first).
+Reads <clip>/<audio> next to this file, writes out/<clip>__<config>.json and bench.log. Each run is a new bench.py process."""
 import json
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 OUT = HERE / "out"
 OUT.mkdir(exist_ok=True)
+# Word hint for the *_bible configs.
 BIBLE = ("Genesis, Exodus, Leviticus, Deuteronomy, Isaiah, Jeremiah, Ezekiel, Habakkuk, Zechariah, Malachi, Matthew, "
          "Corinthians, Galatians, Ephesians, Philippians, Colossians, Thessalonians, Hebrews, Revelation, Yahweh, Jesus Christ, "
          "Messiah, Pharisees, Sadducees, Sanhedrin, Nebuchadnezzar, Melchizedek, Gethsemane, Golgotha, Pentecost, gospel, "
@@ -18,6 +20,7 @@ T, L3, D = "large-v3-turbo", "large-v3", "distil-large-v3.5"
 CLIPS = ["ted", "romans", "sproul", "sermon", "ted_snr10", "ted_snr5"]
 BIBLICAL = {"romans", "sproul", "sermon", "ted"}   # ted: checks the hint adds no Bible words to a normal talk
 VS = {"threshold": 0.35, "speech_pad_ms": 800}
+# (name, audio file in each clip folder, settings for bench.py). Order = the order they run in.
 CONFIGS = [
     ("p_denoise", "denoise.wav", {"model": T, "vad": VS}),
     ("p_loudnorm", "loudnorm.wav", {"model": T, "vad": VS}),
@@ -37,6 +40,7 @@ CONFIGS = [
 ]
 
 
+# Free graphics memory in MB; 0 when nvidia-smi fails, so the run waits instead of guessing.
 def gpu_free() -> int:
     try:
         return int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],

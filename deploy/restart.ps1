@@ -29,6 +29,7 @@ function Stop-ListedProcess($P) {
   }
 }
 
+# --- Stop. Ending the task alone can leave python running, so its processes are stopped too.
 Stop-ScheduledTask -TaskName 'Scribe-YT Worker' -ErrorAction SilentlyContinue
 foreach ($p in @(Select-ScribeYTProcess @(Get-CimInstance Win32_Process))) { Stop-ListedProcess $p }
 Start-Sleep 2
@@ -37,6 +38,7 @@ if ($left) {   # never start a second worker next to the old one
   "Scribe-YT is still running (process $($left.ProcessId -join ', ')). Run this as administrator. Nothing was started."
   exit 1
 }
+# --- Start, then show what is running now
 Start-ScheduledTask -TaskName 'Scribe-YT Worker'
 Start-Sleep 6
 Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like 'C:\Scribe-YT\venv\*' } |

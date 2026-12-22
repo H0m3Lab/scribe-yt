@@ -1,7 +1,10 @@
+/* Scribe-YT: one style sheet for all pages. Served without a login, because the sign-in page needs it. */
+/* fonts (self-hosted) and colors, light and dark */
 @font-face{font-family:Montserrat;font-weight:700;src:url(fonts/montserrat-latin.woff2) format("woff2");font-display:swap}
 @font-face{font-family:"Playfair Display";font-weight:400;src:url(fonts/playfair-display-latin.woff2) format("woff2");font-display:swap}
 :root{--bg:#f6f4ef;--card:#fff;--ink:#1d1d1f;--mute:#6b6b70;--line:#e3dfd6;--accent:#3b5bdb;--ok:#2b8a3e;--bad:#c92a2a}
 @media (prefers-color-scheme:dark){:root{--bg:#141416;--card:#1e1e22;--ink:#ececf0;--mute:#9a9aa2;--line:#2e2e34;--accent:#7b93ff;--ok:#51cf66;--bad:#ff6b6b}}
+/* page layout, cards and forms */
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Playfair Display",Georgia,serif}
 main{max-width:760px;margin:0 auto;padding:40px 20px 80px}
@@ -16,6 +19,7 @@ button:disabled{opacity:.5;cursor:default}
 .or{color:var(--mute);font-size:15px;margin-top:12px}
 .or label{color:var(--accent);cursor:pointer;text-decoration:underline}
 #msg{color:var(--bad);min-height:1.4em;margin:8px 0 0;font-size:15px}
+/* running videos */
 .job h3{font:700 17px Montserrat,system-ui,sans-serif;margin:0 0 4px;word-break:break-word}
 .meta{color:var(--mute);font-size:14px}
 .stage{margin:8px 0 0}
@@ -40,6 +44,7 @@ footer{color:var(--mute);font-size:13px;text-align:center;margin-top:30px}
 .nav a{color:var(--accent);text-decoration:none}
 .note{border-radius:10px;padding:10px 14px;margin:0 0 10px;font-size:15px;background:var(--card);border:1px solid var(--line)}
 .note.ok{border-color:var(--ok);color:var(--ok)} .note.bad{border-color:var(--bad);color:var(--bad)}
+/* history table */
 table{width:100%;border-collapse:collapse;font-size:15px}
 th{font:700 13px Montserrat,system-ui,sans-serif;text-align:left;color:var(--mute);padding:8px 6px;border-bottom:1px solid var(--line)}
 td{padding:10px 6px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
@@ -51,6 +56,7 @@ main.login{max-width:440px}
 .login label{display:flex;flex-direction:column;gap:4px;font:700 14px Montserrat,system-ui,sans-serif}
 .login input{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:17px "Playfair Display",Georgia,serif}
 .nav button.link{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer}
+/* progress with a known percentage, wrong fields, hints, keyboard focus */
 .bar i.pct{animation:none;margin-left:0;transition:width .6s}
 input[aria-invalid=true]{border-color:var(--bad)}
 .hint{color:var(--mute);font-size:14px;margin:10px 0 0}
@@ -58,6 +64,7 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-color-scheme:dark){button.primary{color:#141416}}
 @media (prefers-reduced-motion:reduce){.bar i{animation:none;width:35%}}
+/* Start / End and Quality fields */
 .times{display:flex;gap:10px 16px;flex-wrap:wrap;align-items:center;flex-basis:100%}
 .times label{display:flex;gap:8px;align-items:center;font:700 14px Montserrat,system-ui,sans-serif}
 .times input{width:7.5em;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
@@ -71,6 +78,7 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .quality .hint{margin:0}
 @media (max-width:560px){.quality{grid-template-columns:1fr}.quality .hint{margin:-6px 0 6px 26px}}
 
+/* logo beside the name */
 h1 .logo { display: inline-block; vertical-align: -8px; margin-right: 12px; border-radius: 9px; }
 /* choosing a file instead of a link */
 [hidden]{display:none!important}

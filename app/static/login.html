@@ -24,6 +24,7 @@
   </div>
 </main>
 <script>
+// The address decides which form this is; the server sends you to the right one.
 const $ = s => document.querySelector(s);
 const setup = location.pathname.endsWith("/setup");
 if (setup) {
@@ -35,6 +36,7 @@ if (setup) {
   $("#pw").autocomplete = "current-password";
 }
 
+// 409 = the other form is the right one now (someone just created the login, or it was reset).
 $("#f").onsubmit = async e => {
   e.preventDefault(); $("#msg").textContent = ""; $("#go").disabled = true;
   try {

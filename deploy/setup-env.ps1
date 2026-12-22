@@ -21,6 +21,7 @@ function Test-Trusted([string]$path) {
   }
   return $true
 }
+# Creates the folder with the rules Test-Trusted expects.
 function New-LockedFolder([string]$path) {
   $acl = New-Object System.Security.AccessControl.DirectorySecurity
   $acl.SetAccessRuleProtection($true, $false)
@@ -32,6 +33,7 @@ function New-LockedFolder([string]$path) {
   }
   [void][System.IO.Directory]::CreateDirectory($path, $acl)   # created locked: no moment where others may write
 }
+# --- The folder: keep a trusted one, move any other aside, then check again
 if ((Test-Path $root) -and -not (Test-Trusted $root)) {
   $aside = "$root.untrusted-$(Get-Date -Format yyyyMMdd-HHmmss)"
   Write-Host "$root was not set up by this installer: moved to $aside (check it, then delete it) and starting over"
@@ -56,6 +58,7 @@ Get-ChildItem Env: | Where-Object { $_.Name -like 'PYTHON*' -or $_.Name -like 'P
 foreach ($n in 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'SSL_CERT_DIR') {
   Remove-Item "Env:$n" -ErrorAction SilentlyContinue
 }
+# --- Python environment
 $tmp = "$root\setup-tmp"
 if (Test-Path $tmp) { Remove-Item -Recurse -Force -LiteralPath $tmp }
 New-Item -ItemType Directory $tmp | Out-Null
@@ -73,6 +76,7 @@ function Invoke-Pip {
   & $py -I -m pip --isolated --no-cache-dir -q @args 2>&1 | Out-File -Append $log
   if ($LASTEXITCODE) { throw "pip failed (exit code $LASTEXITCODE), see $log" }
 }
+# --- Packages
 Log 'pip upgrade'
 Invoke-Pip install -c $pins --upgrade pip
 # faster-whisper + the CUDA libraries it needs (cuBLAS, cuDNN) as pip packages: no CUDA install on the PC
@@ -90,6 +94,7 @@ Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
 Copy-Item -Force (Join-Path $PSScriptRoot '..\worker\*.py') "$root\worker\"
 Copy-Item -Force (Join-Path $PSScriptRoot 'serve-worker.cmd') "$root\"
 & (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root $root -Account $account
+# --- Check: the speech library loads and sees the graphics card
 $ErrorActionPreference = 'Continue'   # python's warnings go to stderr
 $check = (& $py -I -c "import ctranslate2;print(ctranslate2.__version__, 'CUDA devices:', ctranslate2.get_cuda_device_count())" 2>$null) | Select-Object -Last 1
 if ($LASTEXITCODE) {

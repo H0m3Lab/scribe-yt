@@ -13,6 +13,9 @@ text); word timestamps cost nothing measurable.
 If the graphics card runs out of memory (another app took it after the worker's check), it starts again on the
 processor (int8), which is slower but finishes. With --no-cpu-fallback (the second "check" pass) it gives up instead
 and prints {"skipped": "graphics card memory"}: that pass is optional and would take hours on the processor.
+
+Started only by worker.py (run_pass). Reads the audio file, which is not trusted; the model is downloaded from Hugging Face
+into --models-dir on first use.
 """
 import argparse
 import glob
@@ -28,11 +31,14 @@ def cuda_dlls() -> None:
         os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
 
 
+# Is this error the graphics card running out of memory? The libraries only say so in the message text.
 def out_of_memory(e: Exception) -> bool:
     s = str(e).lower()
     return "out of memory" in s or "cublas_status_alloc_failed" in s or "cudnn_status_alloc_failed" in s
 
 
+# Load the model, transcribe, write each piece to --out as soon as it is known. Returns the language (given or
+# detected). Opens --out anew, so a second try on the processor starts with an empty file.
 def run(a, device: str) -> str:
     from faster_whisper import WhisperModel
     from faster_whisper.utils import download_model

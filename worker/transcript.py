@@ -18,13 +18,17 @@ import re
 PARA_MIN = 15.0   # a paragraph ends at the first sentence end after this many seconds
 PARA_MAX = 30.0   # ...or here, even without a sentence end
 FORMAT = "scribe-yt-text/2"
+# --- Patterns. Captions and titles are not trusted, so these must stay fast on hostile text.
+# Proven for TAG: tests/test_audit.py "F-04 400k unclosed '<' parsed".
 SENTENCE_END = re.compile(r'[.!?…]["\')\]]?$')
 TAG = re.compile(r"<[^<>]*>")   # [^<>]: thousands of unclosed "<" stay fast (no backtracking)
+# Control characters, and characters that turn the reading direction around (they can disguise a name).
 CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 CUE_TIME = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})\s+-->\s+")
 MAX_SEGMENTS = 200_000
 
 
+# Seconds -> h:mm:ss, the time format of the whole file.
 def clock(seconds: float) -> str:
     s = max(0, int(seconds))
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"

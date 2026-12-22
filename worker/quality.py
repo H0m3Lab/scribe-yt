@@ -15,6 +15,9 @@ Flags (Whisper's own conventions, kept strict so a one-hour sermon gives a list 
   low       two or more words in a row the model rates below 0.2
   gap       more than 2 s between two words inside one piece: words may be missing there
   disagree  (Careful) the large-v3 check pass heard something else
+
+Called by worker.py: build() for the text and the checks, check_lines() for the header. Reads and writes no files.
+The faithfulness rule is proven: tests/test_quality.py "faithfulness holds over 200 random cases".
 """
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ from bisect import bisect_left, bisect_right
 from itertools import accumulate
 from difflib import SequenceMatcher
 
+# --- Limits for the flags and the comparison
 REPEAT_RATIO = 2.4
 SILENCE_NOSPEECH, SILENCE_LOGPROB = 0.5, -0.8
 LOW_PROB, LOW_RUN = 0.2, 2
@@ -38,12 +42,14 @@ REASONS = {"repeat": "repeats itself (possible made-up text)", "silence": "may b
            "low": "the model is unsure of these words", "gap": "a pause inside speech: words may be missing",
            "disagree": "the check model heard something else"}
 
+# --- Comparing words: "40", "forty" and "Forty," count as the same word
 FILLERS = {"um", "uh", "ah", "er", "hmm", "mm", "mhm", "uhm"}
 ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
         "seventeen eighteen nineteen").split()
 TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
 
 
+# A number as spoken: 40 -> forty, 1984 -> nineteen eighty four. From 10,000 on it stays in digits.
 def _num(n: int) -> str:
     if n < 20:
         return ONES[n]
@@ -72,6 +78,7 @@ def normalize(word: str) -> list[str]:
     return out
 
 
+# --- Words of a segment
 def words_of(seg: dict) -> list[list]:
     """[[start, end, word, probability]] of a segment; without word times (captions, old output) its text split on
     spaces, all at the segment's start."""
@@ -112,6 +119,8 @@ def tokens(segments: list[dict]) -> list[dict]:
     return out
 
 
+# --- Finding the places to check
+# Span ends (a, b) are positions in the token list, both included.
 def flag_spans(segments: list[dict], toks: list[dict]) -> list[dict]:
     """[{"a": first token, "b": last token, "reasons": {..}}] from the model's own scores."""
     spans = []
@@ -275,6 +284,7 @@ def merge(spans: list[dict]) -> list[dict]:
     return out
 
 
+# --- Putting it together
 def build(segments: list[dict], check_segments: list[dict] | None = None, captions: bool = False):
     """-> (pieces, checks). pieces = [(start, text with [?] marks)] one per segment, for transcript.render;
     checks = [{"n", "start", "end", "words", "reasons", "alt"}]. Creator captions get no checks (no scores)."""
@@ -319,6 +329,7 @@ def build(segments: list[dict], check_segments: list[dict] | None = None, captio
     return pieces, checks
 
 
+# The text without [?] marks: the recognized words again.
 def strip_marks(text: str) -> str:
     return text.replace(" " + MARK, "")
 
