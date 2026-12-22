@@ -56,7 +56,7 @@ except ImportError:      # in the repository: one copy, shared with the worker
     import transcript
 
 # --- Settings: read from the environment once, at start. README has the table.
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SCRIBE_YT_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -735,7 +735,8 @@ def session_ok(value: str | None, login: dict | None) -> bool:
     try:
         user, exp, sig = base64.urlsafe_b64decode(value.encode()).decode().rsplit("|", 2)
         want = hmac.new(bytes.fromhex(login["session_key"]), f"{user}|{exp}".encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, want) and user == login["user"] and int(exp) > time.time()
+        # as bytes: comparing text raises an error on other than plain ASCII, and the cookie is the visitor's to change
+        return hmac.compare_digest(sig.encode(), want.encode()) and user == login["user"] and int(exp) > time.time()
     except (ValueError, UnicodeDecodeError, KeyError):
         return False
 
@@ -850,8 +851,13 @@ def host_ok(host_header: str) -> bool:
         return False
 
 
+# Every answer, refusals too, carries the browser protections. Proven: tests/test_security.py "protection headers on every answer".
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    return headers(await checked(request, call_next))
+
+
+async def checked(request: Request, call_next):
     """Checks every request before any handler runs, in this order:
     1. the page answers only under an IP, localhost or SCRIBE_YT_ALLOWED_HOSTS (DNS rebinding);
     2. every change needs the X-Scribe-YT header, which a foreign web page can't send without a CORS preflight

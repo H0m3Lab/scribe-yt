@@ -6,8 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-22
+
+### Security
+- A session cookie with a non-ASCII signature gave an error page (500). It is refused like any other wrong cookie.
+- The browser protections (no framing, no foreign content) are on refusals too, not only on pages.
+
+### Changed
+- The Compose example runs the container locked down: read-only file system, no Linux capabilities, no new privileges,
+  logs capped at 30 MB. **If you copy these lines into your own compose file, copy all of them**: `read_only` needs the
+  `tmpfs: [/tmp]` line. Keep the data folder writable for user 99:100.
+- The Docker health check no longer goes through a proxy set for the container, and reads the whole answer.
+
 ### Docs
-- Plain-English code comments, section by section (no code changes).
+- Plain-English code comments, section by section.
 
 ## [0.4.0] - 2026-12-20
 

@@ -2,9 +2,15 @@
 services:
   scribe-yt:
     build: .
-    image: scribe-yt:0.4.0
+    image: scribe-yt:0.4.1
     container_name: scribe-yt
     restart: unless-stopped
+    # The container can change nothing but /data, and holds no special rights
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
     env_file: .env
     environment:
       SCRIBE_YT_WORKER_NAME: GPU PC

@@ -15,6 +15,7 @@ WORKDIR /app
 # Not root: 99:100 is nobody:users on Unraid. /data must be writable for it.
 USER 99:100
 EXPOSE 8796
-HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8796/api/status')"
+# http.client goes straight to the app (urllib would use a proxy set for the container)
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s CMD ["python", "-c", "import http.client as h; c=h.HTTPConnection('127.0.0.1', 8796, timeout=8); c.request('GET', '/api/status'); r=c.getresponse(); r.read(); c.close(); raise SystemExit(r.status != 200)"]
 # --no-proxy-headers: the app must see the real sender's address (see scheme() in scribe_yt.py).
 CMD ["uvicorn", "scribe_yt:app", "--host", "0.0.0.0", "--port", "8796", "--no-access-log", "--no-proxy-headers"]

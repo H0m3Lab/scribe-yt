@@ -97,6 +97,8 @@ CHANGELOG line.
 
 ## Conventions
 
+- The container runs read-only without capabilities (`docker-compose.example.yml`): write only to `/data`; `/tmp` is small
+  memory. `guard()` puts the browser protections on every answer; `checked()` holds the checks.
 - Plain-language user messages; every failure ends in `failed` with a readable error (`friendly()` maps yt-dlp's).
 - Each queue loop catches everything per job; one bad video never stops a thread.
 - Child processes get `child_env()` (allow-list, never `SCRIBE_YT_*`) and a time limit from the video's length;
