@@ -89,10 +89,12 @@ Only transcribe what you have the right to. Respect YouTube's terms and the crea
 ```sh
 cp docker-compose.example.yml docker-compose.yml   # set SCRIBE_YT_ALLOWED_HOSTS + the data path
 cp .env.example .env                               # SCRIBE_YT_WORKER_TOKEN=$(openssl rand -hex 32)
+mkdir -p data && sudo chown 99:100 data             # or your data path; the app runs as user 99, group 100
+docker network create apps                         # skip if it exists; your reverse proxy joins it too
 docker compose up -d --build
 ```
 
-Put it behind your reverse proxy with HTTPS (the worker refuses plain `http://`), and open the page under a
+Put it behind your reverse proxy with HTTPS (container port 8796; the worker refuses plain `http://`), and open the page under a
 name listed in `SCRIBE_YT_ALLOWED_HOSTS`. Open it right away: the first visitor creates the admin login.
 
 ### GPU worker (Windows, as admin)
