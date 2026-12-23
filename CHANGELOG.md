@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-22
+
+### Fixed
+- After a server restart the worker goes on with its video; its work was thrown away and the transcript started over.
+- Careful: the percentage stood still near 99% during the whole second pass. Each pass counts from the start now.
+- A crash at the moment a transcript was reported could leave the video unfinished without its audio.
+
 ## [0.4.1] - 2026-12-22
 
 ### Security

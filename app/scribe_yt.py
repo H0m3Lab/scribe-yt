@@ -56,7 +56,7 @@ except ImportError:      # in the repository: one copy, shared with the worker
     import transcript
 
 # --- Settings: read from the environment once, at start. README has the table.
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SCRIBE_YT_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -1195,14 +1195,16 @@ def delete_job(jid: str):
 
 
 # ---------- worker API (GPU PC) ----------
-def claimed(jid: str, attempt: int, finishing: bool = False) -> dict:
-    """The job, if this worker still holds it: same attempt and still working (fences late answers from a claim
-    whose lease already ran out). A result (finishing) is also taken when the job went back to 'ready' with the same
-    attempt number (the server restarted, or the lease ran out moments before): nobody else has claimed it, and
-    taking the finished transcript beats doing the work twice."""
+def claimed(jid: str, attempt: int) -> dict:
+    """The job, if this worker still holds it: same attempt number (fences late answers from a claim that was handed out
+    again since). A job that went back to 'ready' with the same attempt (the server restarted, or the lease ran out
+    moments before) is still this worker's: nobody else has claimed it, and it goes on instead of starting over.
+    The caller holds `lock`. Proven: tests/test_security.py "restart: the same worker goes on"."""
     job = get_job(jid)
-    ok_status = ("working", "ready") if finishing else ("working",)
-    if job["status"] not in ok_status or attempt != job.get("attempt"):
+    if job["status"] == "ready" and attempt > 0 and attempt == job.get("attempt"):
+        job.update(status="working", lease=time.time() + LEASE_SECONDS)
+        save(job)
+    if job["status"] != "working" or attempt != job.get("attempt"):
         raise HTTPException(409, "Job is no longer assigned.")
     return job
 
@@ -1253,12 +1255,14 @@ def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), pe
     worker_seen["at"] = time.time()
     with lock:   # checked and changed in one step: a late heartbeat can't touch a job that finished meanwhile
         job = claimed(jid, attempt)
+        stage = one_line(stage, 120) or job["stage"]
+        # never goes back within one stage; the next one (the second pass, the processor after the card) starts anew
+        before = job.get("percent") if stage == job["stage"] else None
         try:
-            pct = max(0, min(100, int(float(percent))))
-            pct = max(pct, job.get("percent") or 0)   # never goes back
+            pct = max(0, min(100, int(float(percent))), before or 0)
         except (ValueError, OverflowError):
-            pct = job.get("percent")
-        job.update(stage=one_line(stage, 120) or job["stage"], device=device if device in ("gpu", "cpu") else job.get("device"),
+            pct = before
+        job.update(stage=stage, device=device if device in ("gpu", "cpu") else job.get("device"),
                    percent=pct, lease=time.time() + LEASE_SECONDS)
         save(job)
     return {"ok": True}
@@ -1268,7 +1272,8 @@ def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), pe
 def worker_input(jid: str, attempt: int, x_worker_token: str | None = Header(None)):
     """audio.flac (speech-to-text jobs; audio.opus if prepared by 0.2.x) or segments.json (creator captions)."""
     worker_auth(x_worker_token)
-    job = claimed(jid, attempt)
+    with lock:
+        job = claimed(jid, attempt)
     name = "segments.json" if job["kind"] == "captions" else "audio.flac"
     if name == "audio.flac" and not (job_dir(jid) / name).exists() and (job_dir(jid) / "audio.opus").exists():
         name = "audio.opus"
@@ -1286,13 +1291,16 @@ def worker_result(jid: str, saved: str = Form(...), language: str = Form(""), de
     worker_auth(x_worker_token)
     worker_seen["at"] = time.time()
     with lock:   # checked and finished in one step: lease expiry can't requeue or fail it in between
-        job = claimed(jid, attempt, finishing=True)
-        clear_files(jid)
+        job = claimed(jid, attempt)
         lang = language if LANG.match(language or "") else job.get("language")
         job.update(status="done", stage="Saved to MyDrive", saved=one_line(saved, 300), language=lang, percent=100,
                    note=one_line(note, 200),
                    device=device if device in ("gpu", "cpu") else job.get("device"), lease=None, finished=time.time())
         save(job)
+        try:
+            clear_files(jid)   # only after "done" is on disk: a crash in between would lose the input of an unfinished job
+        except OSError as e:   # the video is done all the same; load_jobs() clears it at the next start
+            print(f"{jid}: could not remove its prepared files: {e}", flush=True)
     return {"ok": True}
 
 

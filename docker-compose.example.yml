@@ -2,7 +2,7 @@
 services:
   scribe-yt:
     build: .
-    image: scribe-yt:0.4.1
+    image: scribe-yt:0.4.2
     container_name: scribe-yt
     restart: unless-stopped
     # The container can change nothing but /data, and holds no special rights

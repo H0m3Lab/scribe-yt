@@ -73,7 +73,7 @@ for route, data in (("progress", {"stage": "s"}), ("result", {"saved": "x"}), ("
     check(f"{route} without attempt refused", c.post(f"/api/worker/jobs/{jid}/{route}", headers=W, data=data).status_code in (409, 422)
           and s.jobs[jid]["status"] == "working")
 check("input without attempt refused", c.get(f"/api/worker/jobs/{jid}/input", headers=W).status_code in (409, 422))
-c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": 2, "stage": "s", "percent": "40", "device": "<img>"})
+c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": 2, "stage": "s\nx", "percent": "40", "device": "<img>"})
 c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": 2, "stage": "s\nx", "percent": "20"})
 check("percent never goes back, bad device ignored, stage one line", s.jobs[jid]["percent"] == 40 and s.jobs[jid]["device"] in (None, "gpu", "cpu")
       and "\n" not in s.jobs[jid]["stage"])
@@ -113,6 +113,17 @@ jid = s.new_job(V, "es")["id"]
 s.update(jid, status="ready", kind="audio")
 a = c.post("/api/worker/next", headers=W).json()["job"]
 check("bad percent value -> 200, not 500", c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": a["attempt"], "stage": "s", "percent": "inf"}).status_code == 200)
+c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": a["attempt"], "stage": "pass 1 of 2", "percent": "99"})
+c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": a["attempt"], "stage": "pass 2 of 2"})
+check("the second pass does not start with the first one's percent", s.jobs[jid]["percent"] is None)
+c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": a["attempt"], "stage": "pass 2 of 2", "percent": "7"})
+check("the second pass counts from the start", s.jobs[jid]["percent"] == 7)
+s.update(jid, status="ready", lease=None)   # what load_jobs() makes of a running job
+check("restart: the same worker goes on", c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": a["attempt"], "stage": "x"}).status_code == 200
+      and s.jobs[jid]["status"] == "working" and s.jobs[jid]["lease"] > 0)
+s.update(jid, status="ready", lease=None)
+check("restart: an older attempt stays refused", c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": a["attempt"] - 1, "stage": "x"}).status_code == 409
+      and s.jobs[jid]["status"] == "ready")
 s.update(jid, status="ready", lease=None)   # server restarted while the worker was busy: back to ready, same attempt
 check("result for the same attempt after a restart is taken", c.post(f"/api/worker/jobs/{jid}/result", headers=W, data={"attempt": a["attempt"], "saved": "Scribe-YT/x.txt", "language": "es"}).status_code == 200
       and s.jobs[jid]["status"] == "done")
