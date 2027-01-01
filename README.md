@@ -99,7 +99,7 @@ name listed in `SCRIBE_YT_ALLOWED_HOSTS`. Open it right away: the first visitor 
 
 ### GPU worker (Windows, as admin)
 
-Needs an NVIDIA card with a current driver, Python 3.12 for all users (`C:\Program Files\Python312`) and the
+Needs an NVIDIA card with a current driver, Python 3.12 for all users (`C:\Program Files\Python312`, or `setup-env.ps1 -Python <python.exe>`) and the
 Microsoft Visual C++ Redistributable (x64). No CUDA install: the CUDA libraries come as pip packages.
 
 1. `deploy\setup-env.ps1` (from the repository's `deploy` folder): locks `C:\Scribe-YT` (only Administrators +
@@ -112,6 +112,10 @@ Microsoft Visual C++ Redistributable (x64). No CUDA install: the CUDA libraries 
 4. `deploy\install-task.ps1 [-User <account>]`: boot task "Scribe-YT Worker", and locks `worker.env` to that
    account, SYSTEM and Administrators. The account may write only to `work\`, `models\` and `worker.log` (and the
    save folder, which is its own).
+
+**On a PC someone is using**, limit it in `worker.env`: `SCRIBE_YT_GPU_SHARE=50` rests as long as it works,
+`SCRIBE_YT_CPU_THREADS=2` keeps the processor free, `SCRIBE_YT_CPU_FALLBACK=0` waits for a busy card instead of using the
+processor. The text stays the same; it only takes longer. It always runs at below-normal priority.
 
 **Update the worker before the server.** Uploaded files need a 0.4.0 worker; YouTube links also work with a 0.3.x one. A 0.3.0 server gives jobs only to a 0.3.0 worker (an older one gets none,
 and the page says it needs updating); a 0.3.0 worker also works with an older server (Standard only). The first
@@ -137,9 +141,9 @@ only Scribe-YT's own Python processes). The model (1.6 GB, a fixed revision) dow
 | SCRIBE_YT_MAX_ACTIVE | 25 | SCRIBE_YT_GPU_MIN_FREE_MB | 3500 |
 | SCRIBE_YT_FFMPEG_TIMEOUT | 1800 | SCRIBE_YT_GPU_WAIT_SECONDS | 600 |
 | SCRIBE_YT_LEASE_SECONDS | 1800 | SCRIBE_YT_KEEP_FAILED_DAYS | 7 (0 = for ever) |
-| SCRIBE_YT_MAX_ATTEMPTS | 3 | | |
-| SCRIBE_YT_KEEP_DAYS | 365 | | |
-| SCRIBE_YT_TRUSTED_PROXIES | (none) | | |
+| SCRIBE_YT_MAX_ATTEMPTS | 3 | SCRIBE_YT_GPU_SHARE | 100 (% of the time on the graphics card) |
+| SCRIBE_YT_KEEP_DAYS | 365 | SCRIBE_YT_CPU_THREADS | 0 (no limit) |
+| SCRIBE_YT_TRUSTED_PROXIES | (none) | SCRIBE_YT_CPU_FALLBACK | 1 (0 = wait for the graphics card) |
 
 ## Security model
 

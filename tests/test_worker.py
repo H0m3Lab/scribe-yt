@@ -122,6 +122,45 @@ try:
 finally:
     w2.subprocess.Popen = real_popen
 
+# --- limits for a PC someone is using ---
+import transcribe as tr
+slept = []
+real_sleep, real_popen, real_pick, real_free = time.sleep, w2.subprocess.Popen, w2.pick_device, w2.gpu_free_mb
+tr.time.sleep = lambda s: slept.append(s)   # the time module is shared with the worker: nothing below really waits
+tr.rest(time.monotonic() - 2, 50); tr.rest(time.monotonic() - 2, 100); tr.rest(time.monotonic() - 1, 20); tr.rest(time.monotonic() - 999, 10)
+check("GPU share: rests as long as it worked at 50, never at 100, 4x at 20, at most 30 s",
+      len(slept) == 3 and abs(slept[0] - 2) < 0.2 and abs(slept[1] - 4) < 0.3 and slept[2] == 30)
+runs = []
+class MemoryPopen(FakePopen):   # out of memory twice, then it works
+    def __init__(self, args, **kw):
+        runs.append((args, kw)); self.returncode = 0
+        if len(runs) < 3:
+            kw["stdout"].write('{"skipped": "graphics card memory"}\n')
+        else:
+            (Path(kw["cwd"]) / "segments.jsonl").write_text('{"start": 1.0, "text": "Hi."}\n', encoding="utf-8")
+            kw["stdout"].write('{"language": "en", "device": "gpu"}\n')
+        kw["stdout"].flush()
+w2.subprocess.Popen = MemoryPopen; w2.pick_device = lambda job: "cuda"
+w2.CPU_FALLBACK, w2.GPU_SHARE, w2.CPU_THREADS = False, 50, 2
+try:
+    jd = w2.WORK / "abababababab"; jd.mkdir(parents=True, exist_ok=True)
+    job = {"id": "abababababab", "attempt": 1, "duration": 60, "language": "en"}
+    segs, lang, dev = w2.speech_to_text(job, jd, "cuda")
+    a0, kw0 = runs[0]
+    check("no processor fallback: card out of memory -> waits and tries again", len(runs) == 3 and dev == "gpu" and segs)
+    check("limits reach the child", "--no-cpu-fallback" in a0 and a0[a0.index("--gpu-share") + 1] == "50" and a0[a0.index("--cpu-threads") + 1] == "2")
+    check("child runs below normal priority on Windows", kw0["creationflags"] == (0x4000 if os.name == "nt" else 0))
+    w2.pick_device = real_pick
+    free = [0] * 100 + [9000]   # far longer than GPU_WAIT_SECONDS
+    w2.gpu_free_mb = lambda: free.pop(0)
+    w2.GPU_WAIT_SECONDS = 0
+    check("no processor fallback: a busy card is waited for, however long", w2.pick_device(job) == "cuda" and not free)
+    w2.CPU_FALLBACK = True; w2.gpu_free_mb = lambda: 0
+    check("with fallback (default): the processor after the wait", w2.pick_device(job) == "cpu")
+finally:
+    time.sleep, w2.subprocess.Popen, w2.pick_device, w2.gpu_free_mb = real_sleep, real_popen, real_pick, real_free
+    w2.CPU_FALLBACK, w2.GPU_SHARE, w2.CPU_THREADS, w2.GPU_WAIT_SECONDS = True, 100, 0, 600
+
 # --- sections (0.2.0) ---
 base = {"video_id": "dQw4w9WgXcQ", "title": "Sunday sermon", "duration": 3490}
 check("whole video keeps the old file name", w.file_name(base) == "Sunday sermon [dQw4w9WgXcQ].txt")

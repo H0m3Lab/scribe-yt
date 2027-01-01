@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Worker limits for a PC someone is using: `SCRIBE_YT_GPU_SHARE` (share of the time on the graphics card),
+  `SCRIBE_YT_CPU_THREADS`, and `SCRIBE_YT_CPU_FALLBACK=0` (wait for the graphics card, never use the processor).
+- `setup-env.ps1 -Python <python.exe>`: use a Python 3.12 in another place.
+
+### Changed
+- Speech-to-text runs at below-normal priority on Windows, so other programs go first.
+
 ## [0.4.2] - 2026-12-22
 
 ### Fixed

@@ -12,7 +12,8 @@ text); word timestamps cost nothing measurable.
 
 If the graphics card runs out of memory (another app took it after the worker's check), it starts again on the
 processor (int8), which is slower but finishes. With --no-cpu-fallback (the second "check" pass) it gives up instead
-and prints {"skipped": "graphics card memory"}: that pass is optional and would take hours on the processor.
+and prints {"skipped": "graphics card memory"}: that pass is optional and would take hours on the processor. The main pass
+gets it too when the PC's owner chose SCRIBE_YT_CPU_FALLBACK=0; worker.py then waits and tries again.
 
 Started only by worker.py (run_pass). Reads the audio file, which is not trusted; the model is downloaded from Hugging Face
 into --models-dir on first use.
@@ -22,6 +23,7 @@ import glob
 import json
 import os
 import sys
+import time
 
 
 def cuda_dlls() -> None:
@@ -37,6 +39,13 @@ def out_of_memory(e: Exception) -> bool:
     return "out of memory" in s or "cublas_status_alloc_failed" in s or "cudnn_status_alloc_failed" in s
 
 
+# --gpu-share: after each bit of work, leave the graphics card alone long enough that work is only this share of the
+# time (50 = as long as the work took). Changes nothing in the text, only how long it takes.
+def rest(began: float, share: int) -> None:
+    if share < 100:
+        time.sleep(min(30.0, (time.monotonic() - began) * (100 - share) / share))
+
+
 # Load the model, transcribe, write each piece to --out as soon as it is known. Returns the language (given or
 # detected). Opens --out anew, so a second try on the processor starts with an empty file.
 def run(a, device: str) -> str:
@@ -45,14 +54,18 @@ def run(a, device: str) -> str:
 
     # a fixed model revision (commit), so a new install loads exactly the tested model; downloaded once
     path = download_model(a.model, cache_dir=a.models_dir, revision=a.revision or None)
-    model = WhisperModel(path, device=device, compute_type="float16" if device == "cuda" else "int8")
+    model = WhisperModel(path, device=device, compute_type="float16" if device == "cuda" else "int8",
+                         cpu_threads=a.cpu_threads)
     segments, info = model.transcribe(
         a.input, language=a.language or None, beam_size=5,
         condition_on_previous_text=False,   # stops the repeating loops Whisper can fall into
         vad_filter=True, vad_parameters={"threshold": a.vad_threshold, "speech_pad_ms": a.vad_pad_ms},
         word_timestamps=True)
     with open(a.out, "w", encoding="utf-8") as fh:
+        began = time.monotonic()
         for seg in segments:   # a generator: the work happens while we read it
+            rest(began, a.gpu_share if device == "cuda" else 100)
+            began = time.monotonic()
             text = seg.text.strip()
             if not text:
                 continue
@@ -78,7 +91,13 @@ def main() -> int:
     ap.add_argument("--vad-threshold", type=float, default=0.35)
     ap.add_argument("--vad-pad-ms", type=int, default=800)
     ap.add_argument("--no-cpu-fallback", action="store_true")
+    ap.add_argument("--gpu-share", type=int, default=100)
+    ap.add_argument("--cpu-threads", type=int, default=0)   # 0 = the library decides
     a = ap.parse_args()
+    a.gpu_share = min(100, max(10, a.gpu_share))
+    if a.cpu_threads > 0:   # read by the math libraries when they load, so set before the first import of them
+        for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            os.environ[k] = str(a.cpu_threads)
     device = a.device
     if device == "cuda":
         cuda_dlls()

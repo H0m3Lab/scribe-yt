@@ -1,5 +1,7 @@
 # Scribe-YT: one-time environment setup on the GPU PC (idempotent). Run as admin from this deploy folder.
+#   .\setup-env.ps1 -Python <python.exe>   # another Python 3.12; only Administrators may be able to change it
 #Requires -Version 5.1
+param([string]$Python = 'C:\Program Files\Python312\python.exe')
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this with Windows PowerShell 5.1 (powershell.exe), not pwsh.' }
 $root = 'C:\Scribe-YT'
@@ -65,7 +67,7 @@ New-Item -ItemType Directory $tmp | Out-Null
 $env:TEMP = $tmp; $env:TMP = $tmp
 if (-not (Test-Path "$root\venv\Scripts\python.exe")) {
   Log 'creating venv'
-  & 'C:\Program Files\Python312\python.exe' -I -m venv "$root\venv"
+  & $Python -I -m venv "$root\venv"
 }
 $py = "$root\venv\Scripts\python.exe"
 # Every package gets the exact version from worker-constraints.txt, so a new install equals the tested one.

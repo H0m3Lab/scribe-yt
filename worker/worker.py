@@ -5,6 +5,7 @@ Runs at boot on the GPU PC. Settings (environment, set in serve-worker.cmd / wor
   SCRIBE_YT_WORKER_TOKEN   shared secret (same as the server's)
   SCRIBE_YT_SAVE_DIR       where transcripts go, e.g. C:\MyDrive\Scribe-YT (the MyDrive app syncs them)
   SCRIBE_YT_MODEL, SCRIBE_YT_MODEL_REVISION, SCRIBE_YT_GPU_MIN_FREE_MB, SCRIBE_YT_GPU_WAIT_SECONDS, SCRIBE_YT_KEEP_FAILED_DAYS,
+  SCRIBE_YT_GPU_SHARE, SCRIBE_YT_CPU_THREADS, SCRIBE_YT_CPU_FALLBACK (limits for a PC someone is using),
   SCRIBE_YT_CHECK_MODEL, SCRIBE_YT_CHECK_REVISION, SCRIBE_YT_CHECK_MIN_FREE_MB (the Careful profile's second pass)
 Only outgoing connections; nothing listens on this PC.
 
@@ -51,6 +52,14 @@ VAD_THRESHOLD, VAD_PAD_MS = 0.35, 800
 EXTRA_EXTS = (".json", ".srt", ".vtt")
 GPU_MIN_FREE_MB = int(os.environ.get("SCRIBE_YT_GPU_MIN_FREE_MB", "3500"))
 GPU_WAIT_SECONDS = int(os.environ.get("SCRIBE_YT_GPU_WAIT_SECONDS", "600"))
+# For a PC someone is using: the share of the time speech-to-text may keep the graphics card busy (10-100 %), how many
+# processor threads it may use (0 = the library decides), and 0 = never switch to the processor: wait for the card.
+GPU_SHARE = min(100, max(10, int(os.environ.get("SCRIBE_YT_GPU_SHARE", "100"))))
+CPU_THREADS = max(0, int(os.environ.get("SCRIBE_YT_CPU_THREADS", "0")))
+CPU_FALLBACK = os.environ.get("SCRIBE_YT_CPU_FALLBACK", "1") != "0"
+MEMORY_TRIES = 20   # CPU_FALLBACK=0: how often the main pass starts again after the card ran out of memory
+# Windows: other programs go first (no effect elsewhere)
+LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 SAVE_DIR = Path(os.environ.get("SCRIBE_YT_SAVE_DIR", r"C:\MyDrive\Scribe-YT"))
 KEEP_FAILED_DAYS = int(os.environ.get("SCRIBE_YT_KEEP_FAILED_DAYS", "7"))  # 0 = keep for ever
 HEARTBEAT_SECONDS = 20   # progress + lease renewal (the percent on the page)
@@ -129,11 +138,12 @@ def progress(job: dict, stage: str, device: str = "", percent: float | None = No
     return True
 
 
-# Other programs share the graphics card: wait up to GPU_WAIT_SECONDS for free memory, then use the processor.
+# Other programs share the graphics card: wait up to GPU_WAIT_SECONDS for free memory, then use the processor
+# (CPU_FALLBACK=0: keep waiting).
 def pick_device(job: dict) -> str:
     deadline = time.time() + GPU_WAIT_SECONDS
     while gpu_free_mb() < GPU_MIN_FREE_MB:
-        if time.time() >= deadline:
+        if CPU_FALLBACK and time.time() >= deadline:
             return "cpu"
         if not progress(job, "Waiting for the graphics card (it is busy)"):
             raise Lost("the server gave this video to someone else")
@@ -331,14 +341,18 @@ def run_pass(job: dict, d: Path, device: str, model: str, revision: str, tag: st
     args = [sys.executable, "-E", "-s", str(HERE / "transcribe.py"), "--input", str(d / "audio.input"), "--out", str(seg_file),
             "--model", model, "--revision", revision, "--models-dir", str(MODELS), "--device", device,
             "--vad-threshold", str(VAD_THRESHOLD), "--vad-pad-ms", str(VAD_PAD_MS)]
-    if check:
+    if check or not CPU_FALLBACK:
         args.append("--no-cpu-fallback")
+    args += ["--gpu-share", str(GPU_SHARE), "--cpu-threads", str(CPU_THREADS)]
     if job.get("language") and LANG.match(job["language"]):
         args += ["--language", job["language"].split("-")[0].lower()]   # speech-to-text knows "pt", not "pt-BR"
     # time limit from the video's length: GPU does an hour in about a minute (large-v3: ~3.5), the CPU roughly real time
-    limit = LOAD_SECONDS + duration * ((1 if device == "cuda" else 4) if not check else 0.2)
+    # a lower GPU share makes it that much slower
+    slower = 100 / GPU_SHARE if device == "cuda" else 1
+    limit = LOAD_SECONDS + duration * ((1 if device == "cuda" else 4) if not check else 0.2) * slower
     with out_file.open("w", encoding="utf-8") as out, err_file.open("w", encoding="utf-8", errors="replace") as err:
-        p = subprocess.Popen(args, stdout=out, stderr=err, env=child_env(), cwd=str(d))
+        p = subprocess.Popen(args, stdout=out, stderr=err, env=child_env(), cwd=str(d),
+                             creationflags=LOW_PRIORITY)
         t0 = last_beat = last_growth = time.time()
         last_size, stall, on_cpu = -1, STALL_SECONDS if device == "cuda" else STALL_SECONDS_CPU, device == "cpu"
         try:
@@ -383,8 +397,17 @@ def run_pass(job: dict, d: Path, device: str, model: str, revision: str, tag: st
 def speech_to_text(job: dict, d: Path, device: str) -> tuple[list[dict], str, str]:
     """The main pass (large-v3-turbo). Returns (segments, language, device used)."""
     stage = "Speech-to-text" + (" (pass 1 of 2)" if job.get("profile") == "careful" else "")
-    segs, language, dev, _ = run_pass(job, d, device, MODEL, MODEL_REVISION, "segments", stage)
-    return segs, language, dev
+    for _ in range(MEMORY_TRIES):
+        segs, language, dev, skipped = run_pass(job, d, device, MODEL, MODEL_REVISION, "segments", stage)
+        if not skipped:
+            return segs, language, dev
+        # only with CPU_FALLBACK=0: another program took the card's memory meanwhile; wait for it and start over
+        log(f"{job['id']} the graphics card ran out of memory, trying again")
+        if not progress(job, "Waiting for the graphics card (it is busy)"):
+            raise Lost("the server gave this video to someone else")
+        time.sleep(60)
+        device = pick_device(job)
+    raise RuntimeError("the graphics card kept running out of memory")
 
 
 class Lost(RuntimeError):
