@@ -102,7 +102,8 @@ def gpu_free_mb() -> int:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=15, env=child_env()).stdout
         return int(out.strip().splitlines()[0])
-    except Exception:
+    except Exception as e:   # say so in the log: the page would only show "busy", for ever with CPU_FALLBACK=0
+        log(f"could not read the graphics card's free memory (nvidia-smi): {e!r}")
         return 0
 
 
