@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2027-01-01
+
 ### Added
 - Worker limits for a PC someone is using: `SCRIBE_YT_GPU_SHARE` (share of the time on the graphics card),
   `SCRIBE_YT_CPU_THREADS`, and `SCRIBE_YT_CPU_FALLBACK=0` (wait for the graphics card, never use the processor).
