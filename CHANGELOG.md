@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.4] - 2027-01-02
+
+### Added
+- GPU worker on Linux: `deploy/setup-linux.sh` installs it as a systemd service under its own low-rights account.
+
 ## [0.4.3] - 2027-01-01
 
 ### Added

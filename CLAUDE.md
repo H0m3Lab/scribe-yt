@@ -65,6 +65,7 @@ worker/transcribe.py      child process: faster-whisper, streams segments.jsonl,
 worker/transcript.py      shared formatter: parse_vtt, paragraphs, render (the text layout is a contract: README)
 worker/quality.py         places to check: flags, check-pass comparison, [?] marks (never changes a word)
 bench/                    benchmark scripts + README (measure before changing model or settings)
+deploy/setup-linux.sh     worker on Linux: everything in one (packages, account, systemd service; run again to update)
 deploy/setup-env.ps1      worker PC: lock folder, venv, pinned packages, copy worker files
 deploy/install-task.ps1   worker PC: boot task + token file ACL
 deploy/lock-folder.ps1    worker PC: folder ACL (admins change, worker writes work/models/log only)

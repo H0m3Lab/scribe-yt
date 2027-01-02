@@ -27,7 +27,21 @@ import time
 
 
 def cuda_dlls() -> None:
-    """Windows: the CUDA libraries come as pip packages (nvidia-cublas-cu12, nvidia-cudnn-cu12) in this venv."""
+    """The CUDA libraries come as pip packages (nvidia-cublas-cu12, nvidia-cudnn-cu12) in this venv, where the system
+    doesn't look for them."""
+    if os.name != "nt":
+        import ctypes
+        libs = glob.glob(os.path.join(sys.prefix, "lib", "python3*", "site-packages", "nvidia", "*", "lib", "*.so*"))
+        # they need each other: the ones that can't load yet are tried again after the others
+        for _ in range(3):
+            failed = []
+            for lib in libs:
+                try:
+                    ctypes.CDLL(lib, mode=ctypes.RTLD_GLOBAL)
+                except OSError:
+                    failed.append(lib)
+            libs = failed
+        return
     for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")):
         os.add_dll_directory(d)
         os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")

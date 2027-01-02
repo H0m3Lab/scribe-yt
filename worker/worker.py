@@ -9,7 +9,7 @@ Runs at boot on the GPU PC. Settings (environment, set in serve-worker.cmd / wor
   SCRIBE_YT_CHECK_MODEL, SCRIBE_YT_CHECK_REVISION, SCRIBE_YT_CHECK_MIN_FREE_MB (the Careful profile's second pass)
 Only outgoing connections; nothing listens on this PC.
 
-Started by serve-worker.cmd (boot task). Reads and writes: work\<job id> (temporary), models\, SCRIBE_YT_SAVE_DIR.
+Started by serve-worker.cmd (boot task), on Linux by scribe-yt-worker.service (setup-linux.sh). Reads and writes: work\<job id> (temporary), models\, SCRIBE_YT_SAVE_DIR.
 Runs: transcribe.py (speech-to-text) and nvidia-smi. Text layout: transcript.py; places to check: quality.py.
 Not trusted: the audio and its words, titles, and the server's answers as far as they name files (checked in run_job).
 """
@@ -60,7 +60,7 @@ CPU_FALLBACK = os.environ.get("SCRIBE_YT_CPU_FALLBACK", "1") != "0"
 MEMORY_TRIES = 20   # CPU_FALLBACK=0: how often the main pass starts again after the card ran out of memory
 # Windows: other programs go first (no effect elsewhere)
 LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-SAVE_DIR = Path(os.environ.get("SCRIBE_YT_SAVE_DIR", r"C:\MyDrive\Scribe-YT"))
+SAVE_DIR = Path(os.environ.get("SCRIBE_YT_SAVE_DIR", r"C:\MyDrive\Scribe-YT" if os.name == "nt" else str(ROOT / "save" / "Scribe-YT")))
 KEEP_FAILED_DAYS = int(os.environ.get("SCRIBE_YT_KEEP_FAILED_DAYS", "7"))  # 0 = keep for ever
 HEARTBEAT_SECONDS = 20   # progress + lease renewal (the percent on the page)
 STALL_SECONDS = 1200   # GPU: no new text for this long (model loaded) = the speech-to-text is stuck
@@ -247,6 +247,15 @@ def hide(path: Path) -> None:
             pass
 
 
+def save_folder_gone() -> bool:
+    """Linux: the service holds on to the save folder. True when the sync app deleted and made it again: nothing
+    can be saved into the deleted one any more. Proven: tests/test_worker.py "a deleted save folder is noticed"."""
+    try:
+        return os.name != "nt" and SAVE_DIR.is_dir() and SAVE_DIR.stat().st_nlink == 0
+    except OSError:
+        return False
+
+
 def place(name: str, text: str, also: tuple[str, ...] = ()) -> Path:
     """Write the transcript into the save folder. Never overwrites (adds (2), (3)...), and the synced folder never
     sees a half-written file: it is written under a hidden temporary name first, then renamed. also: extensions of
@@ -281,7 +290,7 @@ def write_new(dest: Path, text: str) -> bool:
     """Write text to dest via a hidden temporary file; False when dest appeared meanwhile (never overwritten)."""
     # a fresh temp file of our own (O_EXCL: never one that is already there), hidden before any text goes in
     tmp = SAVE_DIR / f".{dest.name}.{secrets.token_hex(4)}.scribe-yt-partial"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)   # on Linux the sync app runs as somebody else and must read it
     try:
         hide(tmp)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:   # same line endings as before
@@ -678,6 +687,8 @@ def main() -> None:
     backoff = 5
     next_clean = 0.0
     while True:
+        if save_folder_gone():
+            sys.exit("The save folder was deleted and made again: starting over with the new one.")    # systemd restarts the worker
         try:
             if time.time() >= next_clean:
                 next_clean = time.time() + 3600

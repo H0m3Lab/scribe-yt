@@ -56,7 +56,7 @@ except ImportError:      # in the repository: one copy, shared with the worker
     import transcript
 
 # --- Settings: read from the environment once, at start. README has the table.
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SCRIBE_YT_DATA", "/data"))
 JOBS = DATA / "jobs"

@@ -125,6 +125,15 @@ hour of video) until the worker has saved the transcript.
 Update the worker: run `setup-env.ps1` again (it copies the new files and keeps the worker account's write access), then `C:\Scribe-YT\restart.ps1` (it stops
 only Scribe-YT's own Python processes). The model (1.6 GB, a fixed revision) downloads itself on the first video.
 
+### GPU worker (Linux with systemd)
+
+`sudo bash deploy/setup-linux.sh --url https://scribe.example.org --save-dir /home/me/MyDrive/Scribe-YT` (`--dir` picks the program
+folder, default `/opt/scribe-yt`; it must belong to root). It asks for the worker token, brings its own Python 3.12 with the same package
+versions, checks the graphics card and starts the service `scribe-yt-worker` (log: `journalctl -u scribe-yt-worker`). The service runs
+under its own low-rights account: it can add files to the save folder, can't change or delete the files of others there, and can't see
+anything else next to it. Settings from `worker.env.example` go into `extra.env` in the program folder. Update: run it again from
+the new version.
+
 ## Settings
 
 | Server | Default | Worker | Default |

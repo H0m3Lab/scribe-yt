@@ -35,6 +35,12 @@ check("path parts can't escape", "/" not in w.safe_title("../../x") and "\\" not
 V = "dQw4w9WgXcQ"
 p1 = w.place(f"Talk [{V}].txt", "one\n")
 p2 = w.place(f"Talk [{V}].txt", "two\n")
+if os.name != "nt":
+    check("the sync app (somebody else) can read a saved transcript", p1.stat().st_mode & 0o044 == 0o044)
+    save, here = w.SAVE_DIR, os.getcwd(); gone = tmp / "gone"; gone.mkdir(); os.chdir(gone); gone.rmdir(); gone.mkdir()
+    w.SAVE_DIR = Path("."); check("a deleted save folder is noticed", w.save_folder_gone())
+    w.SAVE_DIR = gone; check("a save folder that is there is fine", not w.save_folder_gone())
+    os.chdir(here); w.SAVE_DIR = save
 check("place never overwrites", p1.read_text(encoding="utf-8") == "one\n" and p2.name == f"Talk [{V}] (2).txt" and p2.read_text(encoding="utf-8") == "two\n")
 check("no partial files left in the save folder", not list(w.SAVE_DIR.glob("*.scribe-yt-partial")))
 check("same text already saved -> that file is reused", w.existing_same(V, "two\n") == p2 and w.existing_same(V, "three\n") is None)
